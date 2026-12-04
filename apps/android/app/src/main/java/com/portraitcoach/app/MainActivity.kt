@@ -1,0 +1,435 @@
+package com.portraitcoach.app
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.core.content.ContextCompat
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import androidx.activity.result.PickVisualMediaRequest
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBDEBD5), background = Color(0xFF101514), surface = Color(0xFF101514))) {
+                var gallery by rememberSaveable { mutableStateOf(false) }
+                val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                Surface(Modifier.fillMaxSize()) {
+                    if (gallery) screens.SaveableStateProvider("gallery") { PhotoGallery { gallery = false } }
+                    else screens.SaveableStateProvider("camera") { CameraScreen { gallery = true } }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CameraScreen(onOpenGallery: () -> Unit) {
+        var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
+        var message by remember { mutableStateOf("把人物放进轮廓，再轻轻调整机位") }
+        var showOutline by remember { mutableStateOf(true) }
+        val outlinePrefs=remember { getSharedPreferences("outline-appearance",MODE_PRIVATE) }
+        var appearance by remember { mutableStateOf(OutlineAppearance(
+            style=runCatching { OutlineStyle.valueOf(outlinePrefs.getString("style","DASHED")!!) }.getOrDefault(OutlineStyle.DASHED),
+            opacity=outlinePrefs.getFloat("opacity",.8f).coerceIn(0f,1f),
+            width=outlinePrefs.getFloat("width",1.5f).coerceIn(.5f,4f),
+            white=outlinePrefs.getBoolean("white",false),details=outlinePrefs.getBoolean("details",true))) }
+        LaunchedEffect(appearance) {
+            delay(150)
+            outlinePrefs.edit().putString("style",appearance.style.name).putFloat("opacity",appearance.opacity)
+                .putFloat("width",appearance.width).putBoolean("white",appearance.white).putBoolean("details",appearance.details).apply()
+        }
+        var capture by remember { mutableStateOf<ImageCapture?>(null) }
+        var activeCamera by remember { mutableStateOf<Camera?>(null) }
+        var focusPoint by remember { mutableStateOf<Offset?>(null) }
+        var focusRequest by remember { mutableIntStateOf(0) }
+        val displayFilter = remember { DisplayPoseFilter() }
+        var displayPose by remember { mutableStateOf<DisplayPose?>(null) }
+        var settingsOpen by remember { mutableStateOf(false) }
+        val aiPrefs=remember { getSharedPreferences("ai-sketch",MODE_PRIVATE) }
+        var aiConfig by remember { mutableStateOf(AiSketchConfig(aiPrefs.getString("endpoint","").orEmpty())) }
+        var aiSettingsOpen by remember { mutableStateOf(false) }
+        var templateMenu by remember { mutableStateOf(false) }
+        var frameClock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+        LaunchedEffect(Unit) {
+            while (true) { frameClock = SystemClock.elapsedRealtime(); displayPose = displayFilter.sample(frameClock); delay(50) }
+        }
+        LaunchedEffect(focusRequest) { delay(1500); focusPoint = null }
+        var countdown by remember { mutableIntStateOf(0) }
+        var timerEnabled by rememberSaveable { mutableStateOf(false) }
+
+
+        var saving by remember { mutableStateOf(false) }
+        var retry by remember { mutableIntStateOf(0) }
+        var automatic by rememberSaveable { mutableStateOf(true) }
+        var observation by remember { mutableStateOf<PoseObservation?>(null) }
+        var zoomGeneration by remember { mutableIntStateOf(0) }
+        var autoCue by remember { mutableStateOf(AutoCue("正在启动人体检测…")) }
+        var templateIndex by rememberSaveable { mutableIntStateOf(0) }
+        var mirrored by rememberSaveable { mutableStateOf(false) }
+        var stageName by rememberSaveable { mutableStateOf(GuideStage.COMPOSITION.name) }
+        var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+        var imported by remember { mutableStateOf<ImportedReference?>(null) }
+        var useImported by rememberSaveable { mutableStateOf(false) }
+        var importing by remember { mutableStateOf(false) }
+        var candidate by remember { mutableStateOf<ImportedReference?>(null) }
+        var candidateUri by remember { mutableStateOf<android.net.Uri?>(null) }
+        var referenceSaveError by remember { mutableStateOf<String?>(null) }
+        val importer = remember { ReferenceImporter(applicationContext) }
+        val importScope = rememberCoroutineScope()
+        LaunchedEffect(Unit) { imported = importer.load() }
+        val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) {
+                importing = true
+                referenceSaveError = null
+                message = "正在本地提取参考动作…"
+                importScope.launch {
+                    try { candidate = importer.analyze(uri); candidateUri = uri; message = "请确认参考轮廓" }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: IllegalArgumentException) { message = error.message ?: "样图不适合，请换一张" }
+                    catch (_: Exception) { message = "样图识别失败，请选择头、肩和腰部清晰的单人照片" }
+                    finally { importing = false }
+                }
+            }
+        }
+        fun chooseReference() {
+            templateMenu = false
+            settingsOpen = false
+            pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+        val activeReference = if (useImported) imported?.let {
+            if (viewportSize.width > 0 && viewportSize.height > 0) it.fit(viewportSize.width.toFloat() / viewportSize.height) else it
+        } else null
+        val guide = PracticeGuide(templateIndex, mirrored, GuideStage.valueOf(stageName), activeReference)
+        LaunchedEffect(automatic, templateIndex, mirrored, retry, permitted, zoomGeneration, activeReference) {
+            val engine = AutoGuidance()
+            while (automatic) {
+                autoCue = if (activeReference?.fullBody == false) AutoCue("按半身 / 坐姿轮廓手动对齐", false)
+                    else engine.update(observation, guide.template, mirrored, SystemClock.elapsedRealtime())
+                delay(100)
+            }
+        }
+        fun updateGuide(next: PracticeGuide) {
+            templateIndex = next.templateIndex
+            mirrored = next.mirrored
+            stageName = next.stage.name
+        }
+
+        DisposableEffect(Unit) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) countdown = 0
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    permitted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
+        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            permitted = it
+            if (!it) message = "需要相机权限才能预览。若已禁止再次询问，请在系统设置中开启。"
+        }
+        val previewView = remember { PreviewView(this).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        } }
+        DisposableEffect(permitted, retry, viewportSize, automatic) {
+            var disposed = false
+            var provider: ProcessCameraProvider? = null
+            var boundPreview: Preview? = null
+            var boundCapture: ImageCapture? = null
+            var boundAnalysis: ImageAnalysis? = null
+            var analyzer: PoseAnalyzer? = null
+            observation = null
+            displayFilter.clear()
+            displayPose = null
+            if (permitted && viewportSize.width > 0 && viewportSize.height > 0) {
+                val future = ProcessCameraProvider.getInstance(this@MainActivity)
+                future.addListener({
+                    if (!disposed) {
+                        try {
+                            val cameraProvider = future.get()
+                            provider = cameraProvider
+                            val preview = Preview.Builder().build()
+                            val photo = ImageCapture.Builder().build()
+                            preview.setSurfaceProvider(previewView.surfaceProvider)
+                            val viewport = previewView.viewPort
+                                ?: error("Preview viewport is not ready")
+                            val group = UseCaseGroup.Builder().setViewPort(viewport)
+                                .addUseCase(preview).addUseCase(photo)
+                            if (automatic) {
+                                val analysis = ImageAnalysis.Builder()
+                                    .setResolutionSelector(androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                        .setResolutionStrategy(androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                            android.util.Size(640, 480),
+                                            androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                                        .build())
+                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                    .build()
+                                boundAnalysis = analysis
+                                val executor = ContextCompat.getMainExecutor(this@MainActivity)
+                                analyzer = PoseAnalyzer(previewView, executor) {
+                                    if (!disposed) { observation = it; displayFilter.accept(it) }
+                                }
+                                analysis.setAnalyzer(executor, analyzer!!)
+                                group.addUseCase(analysis)
+                            }
+                            activeCamera = cameraProvider.bindToLifecycle(this@MainActivity, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
+                            boundPreview = preview
+                            boundCapture = photo
+                            capture = photo
+                            message = "点按画面对焦 · 原图不含辅助框"
+                        } catch (error: Exception) {
+                            countdown = 0
+                            capture = null
+                            message = "相机启动失败，请重试：${error.javaClass.simpleName}"
+                        }
+                    }
+                }, ContextCompat.getMainExecutor(this@MainActivity))
+            }
+            onDispose {
+                disposed = true
+                countdown = 0
+                capture = null
+                activeCamera = null
+                focusPoint = null
+                focusRequest++
+                boundAnalysis?.clearAnalyzer()
+                analyzer?.close()
+                boundAnalysis?.let { provider?.unbind(it) }
+                boundPreview?.let { provider?.unbind(it) }
+                boundCapture?.let { provider?.unbind(it) }
+            }
+        }
+        fun takePhoto() {
+                    if (saving || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+                    val camera = capture ?: return
+                    saving = true
+                    camera.targetRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "PortraitCoach_${UUID.randomUUID()}.jpg")
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PortraitCoach")
+                    }
+                    val output = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
+                    try { camera.takePicture(output, ContextCompat.getMainExecutor(this@MainActivity), object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                            saving = false
+
+                            message = "已保存 · 点左下角查看照片"
+                        }
+                        override fun onError(error: ImageCaptureException) {
+                            saving = false
+                            message = "保存失败，请重试（错误 ${error.imageCaptureError}）"
+                        }
+                    }) } catch (_: Exception) {
+                        saving = false
+                        message = "拍摄未完成，请重试"
+                    }
+
+        }
+        LaunchedEffect(countdown > 0) {
+            while (countdown > 0) {
+                delay(1000)
+                if (countdown <= 0) break
+                if (countdown == 1) { countdown = 0; takePhoto() } else countdown--
+            }
+        }
+        androidx.activity.compose.BackHandler(enabled = countdown > 0) { countdown = 0 }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("拍照搭子", style = MaterialTheme.typography.titleLarge)
+                    Text("PORTRAIT COACH  ·  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF8A9A92))
+                }
+                Box {
+                    TextButton(onClick = { templateMenu = true }, enabled = !saving && countdown == 0 && !importing) { Text(guide.template.title + " ▾") }
+                    DropdownMenu(expanded = templateMenu, onDismissRequest = { templateMenu = false }) {
+                        DropdownMenuItem(text = { Text("＋ 导入样图") }, onClick = { chooseReference() }, enabled = !importing)
+                        if (imported != null) DropdownMenuItem(text = { Text("我的样图") }, onClick = {
+                            useImported = true; mirrored = false; stageName = GuideStage.COMPOSITION.name; templateMenu = false
+                        })
+                        practiceTemplates.forEachIndexed { index, template ->
+                            DropdownMenuItem(text = { Text(template.title) }, onClick = {
+                                useImported = false; updateGuide(guide.select(index)); templateMenu = false
+                            })
+                        }
+                    }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp)).clipToBounds().background(Color.Black)) {
+                if (permitted) AndroidView(factory = { previewView },
+                    modifier = Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewportSize = it })
+                if (permitted) {
+                    Box(Modifier.fillMaxSize().pointerInput(activeCamera, saving, countdown) {
+                        detectTapGestures { position ->
+                            val camera = activeCamera ?: return@detectTapGestures
+                            if (saving || countdown > 0) return@detectTapGestures
+                            val request = ++focusRequest
+                            try {
+                                val point = previewView.meteringPointFactory.createPoint(position.x, position.y)
+                                val action = FocusMeteringAction.Builder(point,
+                                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                    .setAutoCancelDuration(3, java.util.concurrent.TimeUnit.SECONDS).build()
+                                if (!camera.cameraInfo.isFocusMeteringSupported(action)) {
+                                    message = "该镜头不支持点按对焦，继续使用自动对焦"
+                                    return@detectTapGestures
+                                }
+                                focusPoint = position
+                                message = "正在对焦…"
+                                val result = camera.cameraControl.startFocusAndMetering(action)
+                                result.addListener({
+                                    if (activeCamera === camera && focusRequest == request) {
+                                        message = try {
+                                            if (result.get().isFocusSuccessful) "对焦完成，可以拍摄"
+                                            else "未确认合焦，可再点一次或直接拍摄"
+                                        } catch (_: Exception) { "对焦中断，可重新点按画面" }
+                                    }
+                                }, ContextCompat.getMainExecutor(this@MainActivity))
+                            } catch (_: Exception) { message = "暂时无法对焦，可重新点按画面" }
+                        }
+                    })
+                    if (countdown > 0) Text(countdown.toString(), Modifier.align(Alignment.Center),
+                        style = MaterialTheme.typography.displayLarge, color = Color.White)
+                    if (showOutline) FramingOverlay(Modifier.fillMaxSize(), guide, observation,
+                        frameClock, automatic, autoCue.aligned, focusPoint, displayPose, appearance)
+                }
+            }
+            ZoomControls(activeCamera, enabled = !saving && countdown == 0 && !importing) {
+                observation = null
+                displayFilter.clear()
+                displayPose = null
+                zoomGeneration++
+                focusPoint = null
+                focusRequest++
+            }
+            Surface(color = Color(0xFF1B2521), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).heightIn(min = 44.dp, max = 90.dp)
+                    .verticalScroll(rememberScrollState())) {
+                    Text(if (automatic) "● 智能构图" else "○ 手动练习", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(if (activeReference?.fullBody == false) "半身 / 坐姿参考 · 按轮廓手动对齐后拍摄" else if (automatic) autoCue.text else guide.cue, style = MaterialTheme.typography.bodyMedium)
+                    activeReference?.let { reference ->
+                        val zoom = activeCamera?.cameraInfo?.zoomState?.value
+                        Text(reference.lensAdvice(zoom?.minZoomRatio ?: 1f, zoom?.maxZoomRatio ?: 1f),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (!permitted) Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("开启相机") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpenGallery, enabled = !saving && countdown == 0 && !importing) { Text("相册") }
+                Button(enabled = capture != null && !saving && !importing, onClick = {
+                    if (countdown > 0) countdown = 0
+                    else if (timerEnabled) countdown = 3
+                    else takePhoto()
+                }, shape = CircleShape, modifier = Modifier.size(76.dp), contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF0F5F1), contentColor = Color(0xFF15221B))) {
+                    Text(if (saving) "保存中" else if (countdown > 0) "取消" else if (timerEnabled) "3秒拍" else "拍照", style = MaterialTheme.typography.titleMedium)
+                }
+                TextButton(onClick = { settingsOpen = true }, enabled = !saving && countdown == 0 && !importing) { Text("拍摄设置") }
+            }
+            Text(message, modifier = Modifier.fillMaxWidth().height(32.dp), maxLines = 2,
+                style = MaterialTheme.typography.labelSmall, color = Color(0xFF9AA9A1))
+        }
+        if (candidate != null && candidateUri != null) ReferenceReview(candidateUri!!, candidate!!, importing,
+            onConfirm = { chosen ->
+                importing = true
+                referenceSaveError = null
+                importScope.launch {
+                    try {
+                        importer.save(chosen)
+                        imported = chosen; useImported = true; mirrored = false
+                        stageName = GuideStage.COMPOSITION.name; showOutline = true
+                        candidate = null; candidateUri = null
+                        message = if(chosen.aiGenerated) "AI 手绘结构已应用" else "本地轮廓已应用"
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                      catch (_: Exception) { referenceSaveError = "保存参考动作失败，请重试" }
+                    finally { importing = false }
+                }
+            }, onCancel = { candidate = null; candidateUri = null; message = "已取消导入，保留原模板" },
+            error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it },
+            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true })
+        if(aiSettingsOpen) AiSketchSettings(aiConfig,onSave={ next ->
+            aiConfig=next; aiPrefs.edit().putString("endpoint",next.endpoint).apply(); aiSettingsOpen=false
+        },onClose={ aiSettingsOpen=false })
+        if (settingsOpen) AlertDialog(onDismissRequest = { settingsOpen = false },
+            title = { Text("拍摄辅助") }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("自动构图", Modifier.weight(1f))
+                        Switch(checked = automatic, onCheckedChange = { automatic = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("三秒倒计时", Modifier.weight(1f))
+                        Switch(checked = timerEnabled, onCheckedChange = { timerEnabled = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("动作轮廓", Modifier.weight(1f))
+                        Switch(checked = showOutline, onCheckedChange = { showOutline = it })
+                    }
+                    TextButton(onClick = { updateGuide(guide.mirror()) }) { Text("左右翻转参考动作") }
+                    OutlineControls(appearance,{ appearance=it })
+                    if (activeReference != null && activeReference.personLines.none { !it.detail })
+                        Text("当前为旧版近似轮廓，重新导入样图可提取衣服外沿。",style=MaterialTheme.typography.bodySmall)
+                    if (!automatic) TextButton(onClick = { updateGuide(guide.advance()) }) { Text("下一步动作提示") }
+                    TextButton(onClick = { chooseReference() }, enabled = !importing) { Text("导入拍照样图") }
+                    TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("配置 Seedream 手绘接口") }
+                    TextButton(onClick = { retry++; settingsOpen = false }) { Text("重新启动相机") }
+                    Text("单人全身效果更佳。轮廓短暂淡出时，构图会重新判断。", style = MaterialTheme.typography.bodySmall)
+                }
+            }, confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("完成") } })
+    }
+}
+
+
+
+
+
+

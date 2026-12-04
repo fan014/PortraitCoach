@@ -1,0 +1,21 @@
+# Do not commit personal media, credentials, build artifacts or local databases.
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+*.db
+*.sqlite*
+local.properties
+.gradle/
+build/
+DerivedData/
+__pycache__/
+.venv/
+node_modules/
+datasets/private/
+uploads/
+*.log
+releases/*.apk

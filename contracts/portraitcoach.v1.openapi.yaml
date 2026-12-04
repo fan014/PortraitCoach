@@ -1,0 +1,744 @@
+openapi: 3.1.0
+info:
+  title: PortraitCoach API
+  version: 0.1.0
+  description: >
+    开发契约。x-status 区分 implemented（代码中已有）、mvp（首轮）、
+    gated（受功能开关控制）与 planned（后续）。未标注 implemented 的接口尚未部署。
+servers:
+  - url: https://api.example.invalid
+    description: 示例地址，替换成实际测试环境
+security:
+  - SessionBearer: []
+paths:
+  /v1/sessions:
+    post:
+      operationId: issueSession
+      summary: 使用预发测试凭据创建受限会话
+      description: 无请求体。返回会话令牌，允许访问自己的任务和参考图。离线本地拍摄无需会话。
+      x-status: mvp
+      security: [{ PilotBearer: [] }]
+      responses:
+        '201':
+          description: 会话已创建
+          content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/providers/capabilities:
+    get:
+      operationId: getProviderCapabilities
+      summary: 查询当前可用的图片来源及能力
+      x-status: mvp
+      responses:
+        '200':
+          description: 能力列表。来源能力不替代单张素材的权限
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ProviderCapability' } }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/search-jobs:
+    post:
+      operationId: createSearchJob
+      summary: 从旅行计划创建图片检索任务
+      x-status: mvp
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SearchRequest' }
+            example:
+              itinerary_text: '乌镇两日。第一天西栅河边拍全身，第二天东栅巷道拍半身。'
+              locale: zh-CN
+              preferences: { styles: [自然], shot: any }
+      responses:
+        '202': { $ref: '#/components/responses/JobAccepted' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/jobs/{id}:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: getJob
+      summary: 查询搜索、分析或后续任务进度
+      x-status: mvp
+      responses:
+        '200':
+          description: 当前任务。排队和运行中可附带 Retry-After 秒数
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: cancelJob
+      summary: 取消排队或执行中的任务
+      description: 成功取消后返回 cancelled。执行中的上游可能继续运行，后到结果不发布。已取消任务可重复调用，其他终态返回 409。
+      x-status: mvp
+      responses:
+        '200':
+          description: 已取消任务
+          content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/search-jobs/{id}/results:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: listSearchResults
+      summary: 读取已成功结束的搜索结果
+      description: 组按行程顺序，组内按相关性排序。使用 group_id 将后续页合并到同组。任务排队或运行中返回 409，非搜索任务或不可访问返回 404。
+      x-status: mvp
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: 图片结果及覆盖情况
+          content: { application/json: { schema: { $ref: '#/components/schemas/SearchResults' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/references:
+    post:
+      operationId: createReference
+      summary: 将有权限的候选图或已上传图片登记为私人参考图
+      description: 候选图必须属于当前会话且允许下载和本地衍生。已上传图片分支限启用云手绘时使用。重放会重新检查素材权限。
+      x-status: mvp
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: '#/components/schemas/CreateReference' } }
+      responses:
+        '201':
+          description: 已建立私人参考图
+          content: { application/json: { schema: { $ref: '#/components/schemas/Reference' } } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/references/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    get:
+      operationId: getReference
+      summary: 读取自己的参考图和短期原图地址
+      description: 重新验证访问及下载范围，客户端只缓存允许本地使用的素材。过期签名可调用本接口刷新。
+      x-status: mvp
+      responses:
+        '200':
+          description: 参考图
+          content: { application/json: { schema: { $ref: '#/components/schemas/Reference' } } }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteReference
+      summary: 撤销参考图访问并排队清理
+      description: 立即停止签发访问链接，随后清理本服务控制的衍生数据。相同幂等键重放原清理任务。
+      x-status: mvp
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '202': { $ref: '#/components/responses/JobAccepted' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/uploads:
+    post:
+      operationId: createUpload
+      summary: 为用户主动选中的图片申请一次上传
+      description: 客户端按返回的 upload_method 与 upload_headers 把原始字节上传到 upload_url，再提交参考图。对象存储响应由实际供应商定义。
+      x-status: gated
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateUpload' } } }
+      responses:
+        '201':
+          description: 签名上传目标
+          content: { application/json: { schema: { $ref: '#/components/schemas/UploadTicket' } } }
+        '403': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/analysis-jobs:
+    post:
+      operationId: createAnalysisJob
+      summary: 发起可选云手绘与主体线条化
+      description: 需要对本次处理确认同意并验证参考图允许云处理。图片先按 upright 坐标裁剪，输出坐标基于裁剪后的画幅。已裁剪上传可省略 crop。
+      x-status: gated
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AnalysisRequest' } } }
+      responses:
+        '202': { $ref: '#/components/responses/JobAccepted' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/analysis-jobs/{id}/result:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: getAnalysisResult
+      summary: 读取分析任务的归一化结构线和可选手绘预览
+      x-status: gated
+      responses:
+        '200':
+          description: 处理成功，用户确认后才应用
+          content: { application/json: { schema: { $ref: '#/components/schemas/OutlineTemplate' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/sketch:
+    post:
+      operationId: generateSketchDevelopment
+      summary: 现有同步手绘开发网关
+      description: 独立服务。请求 JSON 最多 9000000 字节，Base64 最多 8000000 字符。客户端超时后由用户决定是否再试。
+      x-status: implemented
+      servers:
+        - { url: 'http://127.0.0.1:8787', description: 本机或 Android USB 调试 }
+      security: [{ SketchBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, image_base64]
+              properties:
+                version: { type: integer, const: 1 }
+                image_base64: { type: string, minLength: 1, maxLength: 8000000, contentEncoding: base64 }
+      responses:
+        '200':
+          description: 手绘预览与线条
+          content: { application/json: { schema: { $ref: '#/components/schemas/SketchResult' } } }
+        '400': { $ref: '#/components/responses/SketchError' }
+        '401': { $ref: '#/components/responses/SketchError' }
+        '404': { $ref: '#/components/responses/SketchError' }
+        '413': { $ref: '#/components/responses/SketchError' }
+        '422': { $ref: '#/components/responses/SketchError' }
+        '429': { $ref: '#/components/responses/SketchError' }
+        '502': { $ref: '#/components/responses/SketchError' }
+        '503': { $ref: '#/components/responses/SketchError' }
+        '504': { $ref: '#/components/responses/SketchError' }
+  /v1/templates:
+    get:
+      operationId: listTemplates
+      summary: 检索公开且可展示的已发布模板
+      x-status: planned
+      parameters:
+        - { name: place, in: query, schema: { type: string } }
+        - { name: scene, in: query, schema: { type: string } }
+        - { name: style, in: query, schema: { type: string } }
+        - { name: difficulty, in: query, schema: { enum: [easy, medium, hard] } }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: 已发布模板列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor, source_coverage]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/PublishedTemplate' } }
+                  next_cursor: { type: [string, 'null'] }
+                  source_coverage: { type: array, items: { $ref: '#/components/schemas/SourceReport' } }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/templates/{id}/versions/{version}:
+    get:
+      operationId: getTemplateVersion
+      summary: 获取不可变的模板版本
+      x-status: planned
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+        - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: 模板详情
+          content: { application/json: { schema: { $ref: '#/components/schemas/PublishedTemplate' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/offline-packs:
+    post:
+      operationId: createOfflinePack
+      summary: 将指定版本的可离线模板打包
+      x-status: planned
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_versions]
+              properties:
+                template_versions: { type: array, minItems: 1, items: { $ref: '#/components/schemas/TemplateVersion' } }
+      responses:
+        '202': { $ref: '#/components/responses/JobAccepted' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/offline-packs/{id}:
+    get:
+      operationId: getOfflinePack
+      summary: 读取离线包清单、短期地址和校验值
+      x-status: planned
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+      responses:
+        '200':
+          description: 离线包清单
+          content: { application/json: { schema: { $ref: '#/components/schemas/OfflinePack' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/sessions/sync:
+    post:
+      operationId: syncCaptureSession
+      summary: 幂等同步用户同意提交的拍摄摘要
+      description: 不传实时帧、照片或本地 URI。
+      x-status: planned
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CaptureSummary' } } }
+      responses:
+        '200':
+          description: 已接收
+          content: { application/json: { schema: { $ref: '#/components/schemas/CaptureSessionId' } } }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/edit-jobs:
+    post:
+      operationId: createEditJob
+      summary: 按编辑配方发起可选云修图
+      description: 用户同意后处理已校验的上传，输出衍生图，原图保持独立。
+      x-status: planned
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/EditRequest' } } }
+      responses:
+        '202': { $ref: '#/components/responses/JobAccepted' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/edit-jobs/{id}/result:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: getEditResult
+      summary: 获取已生成的修图衍生图和配方版本
+      x-status: planned
+      responses:
+        '200':
+          description: 修图结果
+          content: { application/json: { schema: { $ref: '#/components/schemas/EditResult' } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/feedback:
+    post:
+      operationId: submitFeedback
+      summary: 接收可跳过的拍摄反馈
+      x-status: planned
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/Feedback' } } }
+      responses:
+        '204': { description: 已接收，重复事件保留同一记录 }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/account:
+    delete:
+      operationId: deleteAccount
+      summary: 经身份确认后撤销帐号并清理云端数据
+      description: 主会话撤销后可用随回执发放的短期受限令牌查询该清理任务。
+      x-status: planned
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+        - name: X-Reauth-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '202':
+          description: 清理任务回执与仅可读取本任务的短期令牌
+          headers:
+            Location: { schema: { type: string, format: uri-reference } }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/JobAccepted' }
+                  - type: object
+                    required: [status_token, status_token_expires_at]
+                    properties:
+                      status_token: { type: string }
+                      status_token_expires_at: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    SessionBearer: { type: http, scheme: bearer, description: 受限内测会话令牌。账号删除状态令牌仅可读取对应清理任务 }
+    PilotBearer: { type: http, scheme: bearer, description: 预发环境为单个测试者发放的可撤销凭据，不内置于 APK }
+    SketchBearer: { type: http, scheme: bearer, description: 开发网关 SKETCH_APP_TOKEN，由测试方配置 }
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 同一身份、方法、路径和请求摘要的同一键重放原业务结果。相同键搭配不同请求返回 409。
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    JobId: { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: 服务端返回的不透明游标 }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+  responses:
+    Error:
+      description: 业务错误，状态和业务码参见接口文档
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: 限流或超出可重置配额
+      headers: { Retry-After: { schema: { type: integer, minimum: 1 } } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: 凭据无效或过期
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: 不存在或当前身份不可访问
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    JobAccepted:
+      description: 任务已受理，使用 Location 轮询
+      headers:
+        Location: { schema: { type: string, format: uri-reference } }
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/JobAccepted' } } }
+    SketchError:
+      description: 旧网关错误格式
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
+  schemas:
+    Id: { type: string, minLength: 1, maxLength: 128, description: 服务端生成的不透明标识 }
+    Error:
+      type: object
+      required: [code, message, retryable, request_id]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        retryable: { type: boolean }
+        request_id: { type: string }
+    Session:
+      type: object
+      required: [session_id, access_token, token_type, expires_at]
+      properties:
+        session_id: { $ref: '#/components/schemas/Id' }
+        access_token: { type: string }
+        token_type: { const: Bearer }
+        expires_at: { type: string, format: date-time }
+    JobState: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+    JobAccepted:
+      type: object
+      required: [job_id, status, status_url]
+      properties:
+        job_id: { $ref: '#/components/schemas/Id' }
+        status: { $ref: '#/components/schemas/JobState' }
+        status_url: { type: string, format: uri-reference }
+    Job:
+      type: object
+      required: [job_id, type, status, created_at, updated_at, result_url, error]
+      properties:
+        job_id: { $ref: '#/components/schemas/Id' }
+        type: { enum: [search, analysis, offline_pack, edit, reference_deletion, account_deletion] }
+        status: { $ref: '#/components/schemas/JobState' }
+        stage: { type: [string, 'null'], description: 可供观测的服务端阶段，客户端不应依赖具体值 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        result_url: { type: [string, 'null'], format: uri-reference, description: 成功且有可读取结果时设置 }
+        error:
+          anyOf: [{ $ref: '#/components/schemas/Error' }, { type: 'null' }]
+    ProviderCapability:
+      type: object
+      required: [provider_id, name, status, keyword_search, link_resolve, media_fetch, display_allowed, derivation_allowed, cloud_processing_allowed]
+      properties:
+        provider_id: { $ref: '#/components/schemas/Id' }
+        name: { type: string }
+        status: { enum: [enabled, disabled, degraded] }
+        keyword_search: { type: boolean }
+        link_resolve: { type: boolean }
+        media_fetch: { type: boolean }
+        display_allowed: { type: boolean }
+        derivation_allowed: { type: boolean }
+        cloud_processing_allowed: { type: boolean }
+        engagement_read: { type: boolean, default: false }
+        reason: { type: [string, 'null'] }
+    SearchRequest:
+      type: object
+      required: [itinerary_text]
+      properties:
+        itinerary_text: { type: string, minLength: 1, maxLength: 4000 }
+        locale: { type: string, default: zh-CN }
+        providers: { type: array, minItems: 1, maxItems: 8, uniqueItems: true, items: { $ref: '#/components/schemas/Id' } }
+        preferences:
+          type: object
+          properties:
+            styles: { type: array, maxItems: 5, items: { type: string, maxLength: 32 } }
+            shot: { enum: [any, half_body, full_body], default: any }
+    SourceReport:
+      type: object
+      required: [provider_id, status, result_count]
+      properties:
+        provider_id: { $ref: '#/components/schemas/Id' }
+        status: { enum: [ok, partial, empty, disabled, timeout, rate_limited, error] }
+        result_count: { type: integer, minimum: 0 }
+        reason_code: { type: [string, 'null'] }
+    SearchResults:
+      type: object
+      required: [job_id, outcome, groups, sources, next_cursor]
+      properties:
+        job_id: { $ref: '#/components/schemas/Id' }
+        outcome: { enum: [full, partial, empty, fallback] }
+        groups: { type: array, items: { $ref: '#/components/schemas/ResultGroup' } }
+        sources: { type: array, items: { $ref: '#/components/schemas/SourceReport' } }
+        next_cursor: { type: [string, 'null'] }
+    ResultGroup:
+      type: object
+      required: [group_id, day, place, scene, items]
+      properties:
+        group_id: { $ref: '#/components/schemas/Id' }
+        day: { type: [integer, 'null'], minimum: 1 }
+        place: { type: [string, 'null'] }
+        scene: { type: [string, 'null'] }
+        items: { type: array, items: { $ref: '#/components/schemas/ImageCandidate' } }
+    ImageCandidate:
+      type: object
+      required: [image_id, provider_id, title, source_url, thumbnail_url, location_match, rights]
+      properties:
+        image_id: { $ref: '#/components/schemas/Id' }
+        provider_id: { $ref: '#/components/schemas/Id' }
+        title: { type: string }
+        source_url: { type: string, format: uri }
+        thumbnail_url: { type: [string, 'null'], format: uri }
+        author: { type: [string, 'null'] }
+        location_match: { enum: [matched, similar_scene, unknown] }
+        location_evidence: { type: [string, 'null'] }
+        rights: { $ref: '#/components/schemas/Rights' }
+    Rights:
+      type: object
+      required: [status, link_allowed, preview_allowed, download_allowed, derivation_allowed, cloud_processing_allowed]
+      properties:
+        status: { enum: [verified, link_only, revoked, unknown] }
+        link_allowed: { type: boolean }
+        preview_allowed: { type: boolean }
+        download_allowed: { type: boolean }
+        derivation_allowed: { type: boolean, description: 允许项目生成并使用参考轮廓 }
+        cloud_processing_allowed: { type: boolean, description: 允许发送给已配置处理方 }
+        license_code: { type: [string, 'null'] }
+        license_url: { type: [string, 'null'], format: uri }
+        attribution: { type: [string, 'null'] }
+        expires_at: { type: [string, 'null'], format: date-time }
+    CreateReference:
+      type: object
+      required: [source_type]
+      oneOf:
+        - required: [image_id]
+          not: { required: [upload_id] }
+          properties: { source_type: { const: candidate } }
+        - required: [upload_id]
+          not: { required: [image_id] }
+          properties: { source_type: { const: upload } }
+      properties:
+        source_type: { enum: [candidate, upload] }
+        image_id: { $ref: '#/components/schemas/Id' }
+        upload_id: { $ref: '#/components/schemas/Id' }
+    MediaLink:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url: { type: string, format: uri }
+        expires_at: { type: string, format: date-time }
+    Reference:
+      type: object
+      required: [reference_id, source_type, rights, media]
+      properties:
+        reference_id: { $ref: '#/components/schemas/Id' }
+        source_type: { enum: [candidate, upload] }
+        rights: { $ref: '#/components/schemas/Rights' }
+        media:
+          anyOf: [{ $ref: '#/components/schemas/MediaLink' }, { type: 'null' }]
+          description: 来源允许下载时返回，私人上传原件无需重新下发
+        source_url: { type: [string, 'null'], format: uri }
+    CreateUpload:
+      type: object
+      required: [mime, bytes, purpose, consent_version]
+      properties:
+        mime: { enum: [image/jpeg, image/png] }
+        bytes: { type: integer, minimum: 1, maximum: 5500000 }
+        purpose: { enum: [sketch, edit], description: edit 后续启用 }
+        consent_version: { type: string, minLength: 1 }
+    UploadTicket:
+      type: object
+      required: [upload_id, upload_url, upload_method, expires_at, upload_headers]
+      properties:
+        upload_id: { $ref: '#/components/schemas/Id' }
+        upload_url: { type: string, format: uri }
+        upload_method: { const: PUT }
+        expires_at: { type: string, format: date-time }
+        upload_headers: { type: object, additionalProperties: { type: string } }
+    UnitNumber: { type: number, minimum: 0, maximum: 1 }
+    Crop:
+      type: object
+      description: EXIF 校正后未裁剪原图的归一化矩形。必须满足 left < right 且 top < bottom。
+      required: [left, top, right, bottom]
+      properties:
+        left: { $ref: '#/components/schemas/UnitNumber' }
+        top: { $ref: '#/components/schemas/UnitNumber' }
+        right: { $ref: '#/components/schemas/UnitNumber' }
+        bottom: { $ref: '#/components/schemas/UnitNumber' }
+    Point:
+      type: object
+      required: [x, y]
+      properties:
+        x: { $ref: '#/components/schemas/UnitNumber' }
+        y: { $ref: '#/components/schemas/UnitNumber' }
+    PersonLine:
+      type: object
+      required: [points, closed, detail]
+      properties:
+        points: { type: array, minItems: 2, maxItems: 4096, items: { $ref: '#/components/schemas/Point' } }
+        closed: { type: boolean }
+        detail: { type: boolean }
+    PersonLines:
+      type: array
+      minItems: 1
+      maxItems: 256
+      description: 整体最多 65536 点，至少一条非细节轮廓
+      items: { $ref: '#/components/schemas/PersonLine' }
+    AnalysisRequest:
+      type: object
+      required: [reference_id, kind, consent_version]
+      properties:
+        reference_id: { $ref: '#/components/schemas/Id' }
+        kind: { const: cloud_sketch }
+        consent_version: { type: string, minLength: 1 }
+        crop: { $ref: '#/components/schemas/Crop' }
+    OutlineTemplate:
+      type: object
+      required: [schema_version, coordinate_space, reference_id, source_width, source_height, person_lines, method]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        coordinate_space: { const: upright_crop_normalized }
+        reference_id: { $ref: '#/components/schemas/Id' }
+        source_width: { type: integer, minimum: 1 }
+        source_height: { type: integer, minimum: 1 }
+        person_lines: { $ref: '#/components/schemas/PersonLines' }
+        method: { enum: [local_outline, cloud_sketch] }
+        model_version: { type: [string, 'null'] }
+        sketch_preview:
+          anyOf: [{ $ref: '#/components/schemas/MediaLink' }, { type: 'null' }]
+    SketchResult:
+      type: object
+      required: [version, sketch_base64, source_width, source_height, person_lines]
+      properties:
+        version: { type: integer, const: 1 }
+        sketch_base64: { type: string, contentEncoding: base64, contentMediaType: image/png }
+        source_width: { type: integer, minimum: 1 }
+        source_height: { type: integer, minimum: 1 }
+        person_lines: { $ref: '#/components/schemas/PersonLines' }
+    TemplateVersion:
+      type: object
+      required: [id, version]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        version: { type: integer, minimum: 1 }
+    PublishedTemplate:
+      allOf:
+        - { $ref: '#/components/schemas/TemplateVersion' }
+        - type: object
+          required: [title, scene, rights, outline]
+          properties:
+            title: { type: string }
+            scene: { type: string }
+            place: { type: [string, 'null'] }
+            shot: { enum: [half_body, full_body] }
+            difficulty: { enum: [easy, medium, hard] }
+            rights: { $ref: '#/components/schemas/Rights' }
+            outline: { $ref: '#/components/schemas/OutlineTemplate' }
+            cues: { type: array, items: { type: string } }
+    OfflinePack:
+      type: object
+      required: [pack_id, media, checksum_sha256, template_versions, license_expires_at]
+      properties:
+        pack_id: { $ref: '#/components/schemas/Id' }
+        media: { $ref: '#/components/schemas/MediaLink' }
+        checksum_sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        template_versions: { type: array, items: { $ref: '#/components/schemas/TemplateVersion' } }
+        license_expires_at: { type: string, format: date-time }
+    CaptureSessionId:
+      type: object
+      required: [capture_session_id]
+      properties:
+        capture_session_id: { $ref: '#/components/schemas/Id' }
+    CaptureSummary:
+      type: object
+      required: [client_session_id, saved_count, consent_version]
+      properties:
+        client_session_id: { $ref: '#/components/schemas/Id' }
+        saved_count: { type: integer, minimum: 0 }
+        elapsed_ms: { type: integer, minimum: 0 }
+        template: { $ref: '#/components/schemas/TemplateVersion' }
+        consent_version: { type: string, minLength: 1 }
+    EditRecipe:
+      type: object
+      required: [version, operations]
+      properties:
+        version: { type: integer, const: 1 }
+        operations:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: object
+            required: [kind, amount]
+            properties:
+              kind: { enum: [brightness, contrast, warmth] }
+              amount: { type: number, minimum: -1, maximum: 1 }
+    EditRequest:
+      type: object
+      required: [photo_upload_id, recipe, consent_version]
+      properties:
+        photo_upload_id: { $ref: '#/components/schemas/Id' }
+        recipe: { $ref: '#/components/schemas/EditRecipe' }
+        consent_version: { type: string, minLength: 1 }
+    EditResult:
+      type: object
+      required: [derivative_id, media, recipe]
+      properties:
+        derivative_id: { $ref: '#/components/schemas/Id' }
+        media: { $ref: '#/components/schemas/MediaLink' }
+        recipe: { $ref: '#/components/schemas/EditRecipe' }
+    Feedback:
+      type: object
+      required: [client_event_id, capture_session_id]
+      anyOf: [{ required: [satisfied] }, { required: [helpful] }, { required: [reason] }]
+      properties:
+        client_event_id: { $ref: '#/components/schemas/Id' }
+        capture_session_id: { $ref: '#/components/schemas/Id' }
+        satisfied: { type: boolean }
+        helpful: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 500 }
