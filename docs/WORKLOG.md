@@ -34,7 +34,7 @@
   - 样图导入的**失败分支正确**：选到不适合的图后提示「请选单人样图，确保头、双肩和腰部清楚可见」，且未覆盖原模板。
 - 未通过或待修：
   - **横屏不可用**：切到横屏后预览区高度被压为 0，界面只剩缩放条、提示卡和三个按钮，无法取景或对齐。布局归属 D；B 需在同一改动里复核旋转后轮廓坐标。
-  - **相机重绑窗口内快门静默失效（待复现确认）**：16:17:48–16:18:02 期间 `dumpsys media.camera` 记录 6 次 CONNECT/DISCONNECT；该窗口内 `capture == null`，`takePhoto()` 直接 return，用户点快门没有任何反馈。建议改为显式状态（禁用快门或提示「正在启动相机」）。
+  - **相机重绑窗口内快门置灰且没有说明**：16:17:48–16:18:02 期间 `dumpsys media.camera` 记录 6 次 CONNECT/DISCONNECT；该窗口 `capture == null`，快门按钮被 `enabled = capture != null` 置灰（`MainActivity.kt:368`），点击无效，但底部文案仍是「点按画面对焦 · 原图不含辅助框」，用户看不出是相机正在启动。`takePhoto()` 另有一层 `capture ?: return` 兜底，同样没有提示。修正方向：按钮文案改为「启动中」并给一句说明，已在 `CaptureUiState` 中以 `shutterEnabled` / `shutterLabel` / `cameraHint` 三个派生字段实现，等待接线。
   - 拍摄设置对话框内容超出屏幕，需滚动才能看到「导入拍照样图」，高密度屏首屏不可见。
 - 未完成：样图导入的**成功路径**尚未在真机验证。Photo Picker 只展示 MediaStore 已索引的媒体，`adb push` 到 `Pictures/` 的文件不会被索引；`MEDIA_SCANNER_SCAN_FILE` 广播与 `content insert` 在 Android 17 上均无效，需人工在设备上选择一张真实人像。
 - 本轮未验证：前置相机（未实现）、变焦后的轮廓跟随精度、跨机型对比、云端 Seedream（无可用凭据）。
