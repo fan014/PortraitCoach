@@ -136,6 +136,8 @@
 
 按 EXIF 方向校正原图，再裁剪。轮廓的 `(0,0)` 是裁剪后画面左上角，`(1,1)` 是右下角。叠加到取景器时保留比例，统一变换景物和人物。镜像只作用一次。结构线不写入成片，确认后保存模板。未经权限核验的图仅显示允许的内容或来源链接。地点没有确证时标为「同类场景灵感」。
 
+Android 侧的交接结构见 [reference/OutlineTemplate.kt](../apps/android/app/src/main/java/com/portraitcoach/app/reference/OutlineTemplate.kt)：`schema_version=1`、`coordinate_space=upright_crop_normalized`，未知版本、错误坐标空间、未知 `method` 与越界坐标一律拒绝；`detail` 线只留在本地编辑态，不进入交接结构。本地 `reference-pose.json`（v1–v4）与交接结构并存，互不覆盖。
+
 ## 4. 已实现的手绘网关
 
 - 请求 `POST /v1/sketch`，开发默认地址 `http://127.0.0.1:8787/v1/sketch`。独立的 `Authorization: Bearer <SKETCH_APP_TOKEN>` 用于网关访问。上游密钥放在服务端的 `ARK_API_KEY`。Android USB 连通和启动命令见 [网关 README](../services/sketch-api/README.md)。
@@ -165,8 +167,8 @@
 | CameraX `Preview`、`ImageAnalysis`、`ImageCapture` | 生命周期、预览 Surface 和快门 → 取景、分析帧、已保存照片 URI 或错误 | 已实现。拍摄、镜头、对焦、变焦走设备能力。拍照原图由 MediaStore 保存。[CameraX](https://developer.android.com/media/camera/camerax) · [MediaStore](https://developer.android.com/training/data-storage/shared/media) |
 | `PoseAnalyzer.analyze(frame)` / `AutoGuidance.update(...)` | 取景帧、时间戳、模板、镜像 → 观察与构图提示 | 已实现。端侧处理。参考图单图分割和实时姿态是两条链路。[姿态检测](https://developers.google.com/ml-kit/vision/pose-detection/android) · [人物分割](https://developers.google.com/ml-kit/vision/selfie-segmentation/android) |
 | `PhotoLibrary.refresh/list/favorite` | 应用相册目录、照片 ID、收藏值 → 照片条目或更新结果 | 已实现。相册页面读本机索引。分享由用户显式选择 |
-| `CaptureController.attach/detach/setReference/capture` 与 `CaptureUiState` | 生命周期、镜头、确认轮廓、快门事件 → capabilities、previewReady、cue、countdown、saving、savedUri、error | B/D 拟抽取的接口。D 控制 UI，B 控制相机，切页释放用例。取消倒计时不会触发快门 |
-| `ReferenceProvider.open(referenceId)` | 自己的参考图 ID → 可读媒体 URI 或权限、过期错误 | B/D 的新增交接。D 从业务接口取短期链接，校验和缓存后传 URI 给 B |
+| `CaptureController.attach/detach/setReference/capture` 与 `CaptureUiState` | 生命周期、镜头、确认轮廓、快门事件 → capabilities、previewReady、cue、countdown、saving、savedUri、error | **已抽取**（[capture/](../apps/android/app/src/main/java/com/portraitcoach/app/capture/)）：状态机为纯 Kotlin reducer，17 项单测；`capture()` 返回 `STARTED / BUSY / NOT_READY`，相机未就绪时按钮显示「启动中」并给出说明。`MainActivity` 接线待 D 确认字段后合并。D 控制 UI，B 控制相机，切页释放用例。取消倒计时不会触发快门 |
+| `ReferenceProvider.open(referenceId)` | 自己的参考图 ID → 可读媒体 URI 或权限、过期错误 | **已定义接口**（[reference/ReferenceProvider.kt](../apps/android/app/src/main/java/com/portraitcoach/app/reference/ReferenceProvider.kt)），返回 `Ready / Cached / Unavailable` 与 `EXPIRED / NOT_ALLOWED / TRANSIENT`。D 从业务接口取短期 `media.url`（5 分钟、下载不带令牌）并缓存成 URI 交给 B；B 不持令牌、不在拍摄链路发网络请求 |
 | `ItineraryParser.parse(text,locale,preferences)` | 行程文本 → 按日或顺序排列的地点、场景、置信度和查询词 | C 实现。不能由图片风格反推精确地址。无法解析时仍可用确认后的目的地查询 |
 | `ImageSourceAdapter.capabilities()/search(query,cursor,limit)` | 来源配置、结构化查询 → 候选、来源状态、后续游标 | C 提供实现，A 调用。每个来源独立限时和配置，保留许可依据。不向 App 暴露上游密钥 |
 | `RightsPolicy.evaluate(asset,purpose)` / `JobStore.claim/finish/cancel` | 素材、用途或任务状态 → 权限判定、租约、状态或结果 | A 实现存储和事务。C 记录证据，B/D 消费权限。过期和已撤销记录在每次交接都重新判断 |

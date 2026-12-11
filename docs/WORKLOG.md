@@ -18,6 +18,30 @@
 - 未做：前置相机（未实现）、Seedream 云手绘（无可用方舟凭据）、跨机型坐标与保存裁剪对照。
 - 下一批：真机 8 项复测记录；抽取 `CaptureController` / `CaptureUiState`；`OutlineTemplate` 与契约对齐。
 
+## 2026-12-11 · B 第一周 D3–D4：拍摄状态机与轮廓模板契约
+
+- 本轮只动 B 自己的模块：新增 `capture/`、`reference/` 两个包与对应单测；**未改界面、未接线 CameraX、未新增权限**。真机回归留到接线之后。
+- D3 · 拍摄状态机（`apps/android/app/src/main/java/com/portraitcoach/app/capture/`）：
+  - `CaptureUiState.kt`（107 行）：纯 Kotlin reducer，字段与 [接口说明](05-data-and-api.md) §6 约定一致——`previewReady / cameraReady / focusMetering / zoomMin / zoomMax / zoomRatio / cue / countdown / countdownEnabled / saving / savedUri / error`，另派生 `shutterEnabled / shutterLabel / cameraHint`。
+  - `CaptureController.kt`（58 行）：沿用 `attach / detach / setReference / capture` 命名，`capture()` 返回 `CaptureCommand{STARTED, BUSY, NOT_READY}`，让界面能区分"已启动 / 忙 / 相机未就绪"。
+  - 把真机 D2 发现的"相机启动期间快门置灰且没有说明"变成可测规则：`shutterLabel` 在未就绪时返回「启动中」，`cameraHint` 返回「相机正在启动，暂不能拍摄」。
+  - 17 项单测覆盖：未就绪不拍照、保存期间重复快门被忽略、倒计时取消不触发快门、切后台取消倒计时、保存成功/失败、失败可重试、`detach` 保留用户偏好、倍率夹紧。
+  - **未接线原因**：接线要改 `MainActivity`，会与 D 的页面工作重叠；按 [三周开发计划](06-delivery-plan.md) §接口交接，先由 D 确认字段清单再合并。
+- D4 · 轮廓模板契约（`apps/android/app/src/main/java/com/portraitcoach/app/reference/OutlineTemplate.kt`）：
+  - 与 `contracts/portraitcoach.v1.openapi.yaml` 的 `OutlineTemplate` 一一对应：`schema_version=1`、`coordinate_space=upright_crop_normalized`、`reference_id`、`source_width/height`、`method=local_outline|cloud_sketch`、`person_lines[{points,closed,detail}]`。
+  - `parse()` 对未知版本、错误坐标空间、未知 `method`、越界坐标、截断 JSON 一律返回 `null`，不向调用方抛异常。
+  - `from(reference, id, width, height)` 生成交接态并**剔除 `detail` 线**：`detail` 是本地编辑辅助（衣服内部强边缘），不属于契约字段。
+  - 与本地 `reference-pose.json`（v1–v4）**并存不覆盖**：后者是编辑态（含 scenery 与 detail），前者是对外交接态。
+  - 11 项单测：契约字段、坐标样例、往返一致、越界与非法输入拒绝、`from()` 过滤 detail。
+  - `ReferenceGeometryTest`（9 项）补齐几何不变量：整幅裁剪不动、裁剪重映射与像素比例更新、`fit()` 不拉伸（竖/方两种视口）、镜像幂等且交换左右语义、线段跨裁剪边被裁切而非丢弃、整段越界被移除、景物线越界整体丢弃。
+- 依赖变更：`testImplementation("org.json:json:20231013")`。Android 的 `org.json` 在单元测试里是 stub（调用即抛），加真实实现后 JSON 往返才可测；仅测试作用域，不影响 APK。
+- 已知边界：EXIF 方向仍由 `ImageDecoder` 自动纠正，代码中没有显式的方向变换，因此**没有"EXIF 四方向"单测**；真机 D2 的成片方向正确只代表 vivo V2609A 一台机型。这一条仍是 B1 的缺口，不能写成已完成。
+- 验证：`./scripts/android.ps1` 通过；单元测试 **94 项全部通过**（基线 57 + 新增 37），Lint **0 问题**，`app-debug.apk` 108.9 MB。本轮无界面改动，因此未做真机回归。
+- 提交：`b31bb78`（状态机 + 契约）、`d2fa957`（更正快门缺陷描述）、`4a51822`（轮廓模板、`ReferenceProvider`、20 项单测），分支 `feat/b-capture-controller`。
+- 文档同步：[接口说明](05-data-and-api.md) §3 补 Android 侧的 `OutlineTemplate` 与本地编辑态并存的说明，§6 把 `CaptureController` / `ReferenceProvider` 两行从"拟抽取、新增交接"改为当前实现状态，避免下一位读者把未接线当成已完成。
+- 下一步：D 确认字段后接 `CameraCaptureController` 并做真机回归；补样图导入成功路径；横屏缺陷交 D 处理。
+
+
 ## 2026-12-11 · B 真机复测（第一周 D2，vivo V2609A / Android 17）
 
 - 设备：vivo V2609A（产品名 PD2609），Android 17（SDK 37），1260×2750，density 560，arm64-v8a，序列号 `10AG9218UL001ZD`。结论仅代表该机型与系统，不是跨机型保证。
