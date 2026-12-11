@@ -58,8 +58,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBDEBD5), background = Color(0xFF101514), surface = Color(0xFF101514))) {
                 Surface(Modifier.fillMaxSize()) {
-                    CoachFlow { initialTemplate, onGallery, onBack ->
-                        CameraScreen(initialTemplate, onGallery, onBack)
+                    CoachFlow { initialTemplate, remoteUri, onGallery, onBack ->
+                        CameraScreen(initialTemplate, remoteUri, onGallery, onBack)
                     }
                 }
             }
@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CameraScreen(initialTemplate: Int, onOpenGallery: () -> Unit, onBack: () -> Unit) {
+    private fun CameraScreen(initialTemplate: Int, remoteUri: String?, onOpenGallery: () -> Unit, onBack: () -> Unit) {
         var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
         var message by remember { mutableStateOf("把人物放进轮廓，再轻轻调整机位") }
         var showOutline by remember { mutableStateOf(true) }
@@ -120,6 +120,19 @@ class MainActivity : ComponentActivity() {
         var referenceSaveError by remember { mutableStateOf<String?>(null) }
         val importer = remember { ReferenceImporter(applicationContext) }
         val importScope = rememberCoroutineScope()
+        var remoteFinished by rememberSaveable(remoteUri) { mutableStateOf(false) }
+        LaunchedEffect(remoteUri) {
+            if (remoteUri != null && !remoteFinished) {
+                importing = true
+                try {
+                    val uri = android.net.Uri.parse(remoteUri)
+                    candidate = importer.analyze(uri); candidateUri = uri
+                    message = "网络参考图已就绪，请裁剪并确认轮廓"
+                } catch (e: CancellationException) { throw e }
+                  catch (e: Exception) { message = e.message ?: "参考图片识别失败，请返回重选" }
+                finally { importing = false }
+            }
+        }
         LaunchedEffect(Unit) { imported = importer.load() }
         val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
@@ -285,7 +298,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, enabled = !saving && countdown == 0 && !importing) { Text("行程") }
+                TextButton(onClick = onBack, enabled = !saving && countdown == 0 && !importing) { Text("返回") }
                 Column(Modifier.weight(1f)) {
                     Text("拍照搭子", style = MaterialTheme.typography.titleLarge)
                     Text("PORTRAIT COACH  ·  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
@@ -391,14 +404,15 @@ class MainActivity : ComponentActivity() {
                         imported = chosen; useImported = true; mirrored = false
                         stageName = GuideStage.COMPOSITION.name; showOutline = true
                         candidate = null; candidateUri = null
+                        remoteFinished = true
                         message = if(chosen.aiGenerated) "AI 手绘结构已应用" else "本地轮廓已应用"
                     } catch (cancelled: CancellationException) { throw cancelled }
                       catch (_: Exception) { referenceSaveError = "保存参考动作失败，请重试" }
                     finally { importing = false }
                 }
-            }, onCancel = { candidate = null; candidateUri = null; message = "已取消导入，保留原模板" },
+            }, onCancel = { candidate = null; candidateUri = null; remoteFinished = true; message = "已取消导入，保留原模板" },
             error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it },
-            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true })
+            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true }, allowCloud=candidateUri?.toString() != remoteUri)
         if(aiSettingsOpen) AiSketchSettings(aiConfig,onSave={ next ->
             aiConfig=next; aiPrefs.edit().putString("endpoint",next.endpoint).apply(); aiSettingsOpen=false
         },onClose={ aiSettingsOpen=false })

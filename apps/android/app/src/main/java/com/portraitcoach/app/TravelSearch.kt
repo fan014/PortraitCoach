@@ -4,7 +4,8 @@ import kotlinx.coroutines.delay
 
 /** UI boundary for A/C. Demo entries are built-in compositions, never web search results. */
 data class TravelSearchRequest(val itineraryText: String, val style: String)
-data class TravelCandidate(val id: String, val title: String, val templateIndex: Int)
+data class TravelCandidate(val id: String, val title: String, val templateIndex: Int = 0,
+    val remote: RemoteCandidate? = null)
 data class TravelGroup(val id: String, val place: String, val items: List<TravelCandidate>)
 enum class DemoScenario(val label: String) {
     RESULTS("正常结果"), EMPTY("无结果"), FAILURE("搜索失败"), PARTIAL("部分来源失败")

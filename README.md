@@ -43,6 +43,8 @@
 
 ## 开发与工作记录
 
+- [D 第二周业务接口接入与进度检查](docs/11-android-week2-integration.md)
+
 - [D · Android UI 首轮交付与联调](docs/10-android-ui-handoff.md)：行程输入、模拟分组构图、轮廓确认、拍摄和相册入口。
 - [Android 构建与真机验证](apps/android/README.md)
 - [持续工作日志](docs/WORKLOG.md)

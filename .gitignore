@@ -10,6 +10,7 @@
 *.sqlite*
 local.properties
 .gradle/
+.kotlin/
 build/
 DerivedData/
 __pycache__/

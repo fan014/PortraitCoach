@@ -16,13 +16,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun CoachFlow(
     repositoryFactory: (DemoScenario) -> TravelSearchRepository = { DemoTravelSearchRepository(it) },
-    camera: @Composable (Int, () -> Unit, () -> Unit) -> Unit,
+    camera: @Composable (Int, String?, () -> Unit, () -> Unit) -> Unit,
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("business-search", android.content.Context.MODE_PRIVATE) }
+    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "").orEmpty()) }
+    var pilot by remember { mutableStateOf("") }
+    var settings by remember { mutableStateOf(false) }
+    var live by rememberSaveable { mutableStateOf(false) }
+    var remoteUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var preparing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var preparationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val repo = remember(endpoint, pilot) {
+        if (pilot.isBlank()) null else {
+            val identity = java.security.MessageDigest.getInstance("SHA-256").digest((endpoint + "\u0000" + pilot).toByteArray()).joinToString("") { "%02x".format(it) }
+            BusinessSearchRepository(endpoint, pilot, object : SearchCheckpoint {
+                override fun get(name: String) = prefs.getString("$identity:$name", null)
+                override fun put(name: String, value: String?) { prefs.edit().putString("$identity:$name", value).commit() }
+            })
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        lifecycle.addObserver(observer); onDispose { lifecycle.removeObserver(observer) }
+    }
     var route by rememberSaveable { mutableStateOf("plan") }
+    DisposableEffect(route) { onDispose { preparationJob?.cancel() } }
     var galleryReturn by rememberSaveable { mutableStateOf("plan") }
     var itinerary by rememberSaveable { mutableStateOf("") }
     var style by rememberSaveable { mutableStateOf("自然") }
@@ -40,6 +71,7 @@ fun CoachFlow(
     val screens = rememberSaveableStateHolder()
     fun startCamera(index: Int) {
         screens.removeState("camera")
+        remoteUri = null
         template = index
         route = "camera"
     }
@@ -55,11 +87,13 @@ fun CoachFlow(
     BackHandler(route != "plan") { back() }
     // Cancellation on navigation prevents a late result replacing the current screen.
     // Restoring results replays only the local demo; a live adapter must persist its job ID.
-    LaunchedEffect(route, attempt) {
-        if (route == "results") {
+    LaunchedEffect(route, attempt, foreground, repo, live) {
+        if (route == "results" && foreground && result == null) {
             loading = true; error = null; result = null
             try {
-                result = repositoryFactory(DemoScenario.valueOf(submittedScenario))
+                val provider = if (live) repo ?: error("请重新填写内测凭据后续查原任务")
+                    else repositoryFactory(DemoScenario.valueOf(submittedScenario))
+                result = provider
                     .search(TravelSearchRequest(submittedText, submittedStyle))
             } catch (cancelled: CancellationException) { throw cancelled }
               catch (failure: Exception) { error = failure.message ?: "搜索失败，请重试" }
@@ -68,7 +102,7 @@ fun CoachFlow(
     }
     when (route) {
         "camera" -> screens.SaveableStateProvider("camera") {
-            camera(template, { openGallery() }, { back() })
+            camera(template, remoteUri, { openGallery() }, { if (remoteUri != null) route = "results" else back() })
         }
         "gallery" -> PhotoGallery(backLabel = when (galleryReturn) {
             "camera" -> "拍摄"
@@ -79,6 +113,7 @@ fun CoachFlow(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (route != "plan") TextButton(onClick = { back() }) { Text("返回") }
                 Text("拍照搭子", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = { settings = true }) { Text("接口") }
                 TextButton(onClick = { openGallery() }) { Text("我的相册") }
             }
             Text("旅行计划  →  选参考  →  对照拍摄", style = MaterialTheme.typography.labelMedium,
@@ -89,7 +124,8 @@ fun CoachFlow(
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("下一站，想怎么拍？", style = MaterialTheme.typography.headlineMedium)
                     Text("写下每天的目的地与景点，再挑一个喜欢的构图。")
-                    DemoNotice("UI 联调模式 · 使用本地模拟数据，尚未连接图片搜索服务。按行程分段展示前 14 组。")
+                    DemoNotice(if (live) "真实业务模式 · 将行程发送到已配置服务" else "模拟模式 · 本地练习构图，按行程分段展示前 14 组")
+                    if (live) TextButton(onClick = { live = false; result = null }) { Text("切回模拟模式") }
                     OutlinedTextField(value = itinerary, onValueChange = { itinerary = it; validation = null },
                         label = { Text("旅行计划") }, placeholder = { Text("第一天：乌镇西栅，河边全身照\n第二天：东栅巷道，半身人像") },
                         modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 8,
@@ -115,9 +151,10 @@ fun CoachFlow(
                         validation = itineraryError(itinerary)
                         if (validation == null) {
                             submittedText = itinerary.trim(); submittedStyle = style; submittedScenario = scenarioName
-                            attempt++; route = "results"
+                            if (live) repo?.newSearch()
+                            result = null; attempt++; route = "results"
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("查找参考构图 · 模拟") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (live) "搜索参考图片" else "查找参考构图 · 模拟") }
                     OutlinedButton(onClick = { startCamera(0) }, modifier = Modifier.fillMaxWidth()) { Text("直接拍摄 / 从相机导入样图") }
                     Spacer(Modifier.height(16.dp))
                 }
@@ -128,11 +165,19 @@ fun CoachFlow(
                         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(); Spacer(Modifier.height(16.dp)); Text("正在准备模拟参考…")
                             TextButton(onClick = { route = "plan" }) { Text("取消，修改行程") }
+                            if (live) TextButton(onClick = {
+                                scope.launch {
+                                    try { repo?.cancel(); route = "plan" }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { error = e.message }
+                                }
+                            }) { Text("请求取消服务任务") }
                         }
                     }
                     error?.let { message -> item {
                         DemoNotice(message)
-                        Button(onClick = { attempt++ }) { Text("重试") }
+                        Button(onClick = { result = null; attempt++ }) { Text("续查 / 重试") }
+                        TextButton(onClick = { route = "plan" }) { Text("返回重新搜索") }
                     } }
                     result?.let { response ->
                         item { DemoNotice(response.notice) }
@@ -140,16 +185,35 @@ fun CoachFlow(
                             TextButton(onClick = { route = "plan" }) { Text("修改行程再试") }
                         }
                         response.groups.forEach { group ->
-                            item(key = group.id) { Text(group.place, style = MaterialTheme.typography.titleMedium) }
-                            items(group.items, key = { it.id }) { candidate ->
+                            item(key = "group:${group.id}") { Text(group.place, style = MaterialTheme.typography.titleMedium) }
+                            items(group.items, key = { "candidate:${group.id.length}:${group.id}:${it.id}" }) { candidate ->
                                 Card(Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        CompositionPreview(candidate.templateIndex, false, Modifier.width(84.dp).height(112.dp))
+                                        if (candidate.remote == null) CompositionPreview(candidate.templateIndex, false, Modifier.width(84.dp).height(112.dp))
+                                        else CandidateThumbnail(candidate, context, Modifier.width(84.dp).height(112.dp))
                                         Column(Modifier.weight(1f).padding(start = 16.dp)) {
                                             Text(candidate.title, style = MaterialTheme.typography.titleMedium)
-                                            Text("内置示意 · 同类场景灵感", style = MaterialTheme.typography.labelMedium)
-                                            Text("来源：应用练习模板\n用途：本机练习，无外部图片", style = MaterialTheme.typography.bodySmall)
-                                            TextButton(onClick = { template = candidate.templateIndex; selectedTitle = candidate.title; route = "review" }) { Text("选择并确认轮廓") }
+                                            Text(candidate.remote?.let { "来源：${it.provider}\n${if (it.location == "matched") "地点匹配" else "同类场景灵感"}\n${if(it.process) "允许本地轮廓" else "不允许处理"}" }
+                                                ?: "内置示意 · 本机练习，无外部图片", style = MaterialTheme.typography.bodySmall)
+                                            candidate.remote?.let { remote ->
+                                                TextButton(enabled = remote.link, onClick = {
+                                                    runCatching { safeServiceUrl(remote.source); context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(remote.source))) }
+                                                        .onFailure { error = "来源链接暂不可打开" }
+                                                }) { Text("查看来源") }
+                                            }
+                                            TextButton(enabled = !preparing && (candidate.remote?.process ?: true), onClick = {
+                                                if (candidate.remote == null) { template = candidate.templateIndex; selectedTitle = candidate.title; route = "review" }
+                                                else { preparationJob = scope.launch {
+                                                    preparing = true; error = null
+                                                    try {
+                                                        val media = repo?.reference(candidate) ?: error("请配置业务凭据")
+                                                        val file = downloadReference(context, media)
+                                                        startCamera(0); remoteUri = android.net.Uri.fromFile(file).toString()
+                                                    } catch (e: CancellationException) { throw e }
+                                                      catch (e: Exception) { error = e.message ?: "参考图片不可用，请换图" }
+                                                    finally { preparing = false }
+                                                } }
+                                            }) { Text(if (preparing) "准备参考图…" else "选择并确认轮廓") }
                                         }
                                     }
                                 }
@@ -170,6 +234,10 @@ fun CoachFlow(
             }
         }
     }
+    if (settings) BusinessSettings(endpoint, onSave = { address, token ->
+        endpoint = address; pilot = token; prefs.edit().putString("endpoint", address).apply()
+        live = true; result = null; settings = false; attempt++
+    }, onClose = { settings = false })
 }
 
 @Composable
