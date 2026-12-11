@@ -19,3 +19,4 @@ datasets/private/
 uploads/
 *.log
 releases/*.apk
+.local-toolchain/

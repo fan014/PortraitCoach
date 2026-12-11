@@ -43,6 +43,7 @@
 
 ## 开发与工作记录
 
+- [D · Android UI 首轮交付与联调](docs/10-android-ui-handoff.md)：行程输入、模拟分组构图、轮廓确认、拍摄和相册入口。
 - [Android 构建与真机验证](apps/android/README.md)
 - [持续工作日志](docs/WORKLOG.md)
 - 使用已有 `D:\android-toolchain`：在项目根目录运行 `./scripts/android.ps1`，执行 Debug 构建与 Lint。

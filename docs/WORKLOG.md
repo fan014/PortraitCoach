@@ -176,3 +176,13 @@
 - Android assembleDebug、57 项单元测试、Lint 通过（No issues found）。工具链出现 SDK XML 版本提示但构建成功，未更改本机 SDK。
 - 未提供真实火山方舟 Key，未发送用户照片或执行真实付费模型调用。实际账号权限、手绘效果和真机网络流程尚待配置后验证。
 - 交付 releases/PortraitCoach-0.15.0-build15.apk，aapt 核对 0.15.0 / 15；与构建 APK SHA-256 一致：647723E797478A0A026BE3134DBA294EC28AE1CC8590322203950D613D16B5EB。
+
+## 2026-12-04 · D 首轮行程与选图 UI
+
+- 在本地新分支 `feat/android-ui-itinerary-flow` 开发，未推送远端。启动页改为行程输入，接通偏好、模拟分组候选、轮廓预览确认、已有相机及相册。
+- 新增 `TravelSearchRepository` UI 适配边界和可取消的模拟实现；提供正常、无结果、失败重试、部分失败四种状态。所有候选明确为内置练习构图，非真实图片检索，不生成虚假的来源、授权或 AI 结果。真实搜索及远端图片交接待 A/C 接入。
+- 复用原有本地样图裁剪与确认流程。新选择重置相机模板，从相册返回保留拍摄选项；输入与路由支持重建恢复。相机增加行程返回入口，相册按实际入口显示返回文字。
+- 新增 6 项单元测试，覆盖输入边界、分组、候选 ID 与模板交接、空结果/部分结果区分、失败和取消；补齐 `docs/10-android-ui-handoff.md` 联调与手工验收说明。
+- 验证：`assembleDebug`、`testDebugUnitTest`、`lintDebug` 全部通过。共 63 项单元测试，零失败，Lint 为 `No issues found`。本机先后解决缺少工具链、IDE 运行时无 jlink、中文路径下测试进程无法启动的问题；完整工具链仅放在忽略提交的 `.local-toolchain/`，验证用临时英文盘符映射已移除。
+- 测试包：`apps/android/app/build/outputs/apk/debug/app-debug.apk`，SHA-256：`1C6C32D7BF9922F52D7AF6F77A4D40BF5492FF04F3CAF21325AD13530D3552B9`。沿用原工程版本 0.15.0 / 15，为开发调试包。
+- ADB 无连接设备，未做真机布局、拍照保存、裁剪镜像对齐验收；未调用真实搜索或付费手绘服务。

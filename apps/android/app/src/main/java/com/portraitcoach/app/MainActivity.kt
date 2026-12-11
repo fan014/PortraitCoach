@@ -57,18 +57,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBDEBD5), background = Color(0xFF101514), surface = Color(0xFF101514))) {
-                var gallery by rememberSaveable { mutableStateOf(false) }
-                val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 Surface(Modifier.fillMaxSize()) {
-                    if (gallery) screens.SaveableStateProvider("gallery") { PhotoGallery { gallery = false } }
-                    else screens.SaveableStateProvider("camera") { CameraScreen { gallery = true } }
+                    CoachFlow { initialTemplate, onGallery, onBack ->
+                        CameraScreen(initialTemplate, onGallery, onBack)
+                    }
                 }
             }
         }
     }
 
     @Composable
-    private fun CameraScreen(onOpenGallery: () -> Unit) {
+    private fun CameraScreen(initialTemplate: Int, onOpenGallery: () -> Unit, onBack: () -> Unit) {
         var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
         var message by remember { mutableStateOf("把人物放进轮廓，再轻轻调整机位") }
         var showOutline by remember { mutableStateOf(true) }
@@ -109,7 +108,7 @@ class MainActivity : ComponentActivity() {
         var observation by remember { mutableStateOf<PoseObservation?>(null) }
         var zoomGeneration by remember { mutableIntStateOf(0) }
         var autoCue by remember { mutableStateOf(AutoCue("正在启动人体检测…")) }
-        var templateIndex by rememberSaveable { mutableIntStateOf(0) }
+        var templateIndex by rememberSaveable { mutableIntStateOf(initialTemplate) }
         var mirrored by rememberSaveable { mutableStateOf(false) }
         var stageName by rememberSaveable { mutableStateOf(GuideStage.COMPOSITION.name) }
         var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -280,9 +279,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         androidx.activity.compose.BackHandler(enabled = countdown > 0) { countdown = 0 }
+        androidx.activity.compose.BackHandler(enabled = countdown == 0) {
+            if (!saving && !importing && candidate == null) onBack()
+        }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack, enabled = !saving && countdown == 0 && !importing) { Text("行程") }
                 Column(Modifier.weight(1f)) {
                     Text("拍照搭子", style = MaterialTheme.typography.titleLarge)
                     Text("PORTRAIT COACH  ·  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
