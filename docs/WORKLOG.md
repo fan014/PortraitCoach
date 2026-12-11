@@ -1,5 +1,68 @@
 # 工作日志
 
+## 2026-12-11 · B 环境基线与首次构建（第一周 D1）
+
+- 本轮只做环境与基线复测，未修改任何 Android 源码，未做真机验收。以下数字均为本机实测，不是跨机型保证。
+- 依据开题报告与 [三周开发计划](06-delivery-plan.md) 第 1 周 B 项（"复测已有相机与相册"）重新建立可复现工具链。
+- 工具链根目录 `D:\android-toolchain`，布局与 `scripts/android.ps1` 一致：
+  - `jdk-17` → 目录联接指向本机 `C:\Program Files\Zulu\zulu-17`（OpenJDK 17.0.18 LTS）。
+  - `gradle-8.11.1`：官方分发包解包，非 Wrapper。
+  - `sdk`：cmdline-tools latest、`platforms;android-35`、`build-tools;35.0.0`、`platform-tools` 37.0.3（adb 1.0.41）。
+  - AGP 8.7.3 首次构建时自动补装 `build-tools;34.0.0`，与历史日志一致。
+- 用户级环境变量已设置：`JAVA_HOME`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`，PATH 追加 platform-tools、cmdline-tools、Gradle 8.11.1。构建脚本仍在进程内覆盖这些值，不依赖全局设置。
+- **路径约束（新增已知问题）**：项目位于非 ASCII 路径（`F:\学习资料\智能软件工程 portraitCoach`）时 AGP 直接失败：`Your project path contains non-ASCII characters`。改为按 [工程目录说明](09-repository-layout.md) 约定的 `D:\Projects\PortraitCoach` 后构建正常。`android.overridePathCheck=true` 未启用，避免掩盖后续 aapt2/NDK 路径问题。
+- 基线命令：在项目根目录运行 `./scripts/android.ps1`（默认 `assembleDebug` + `testDebugUnitTest` + `lintDebug`）。
+- 基线结果：`BUILD SUCCESSFUL in 2m 44s`，53 个任务；Debug 单元测试 **57 项全部通过**（8 个测试类，0 失败 0 跳过）；Lint 报告 **0 个问题**；`app-debug.apk` 108.9 MB（Debug，含端侧 ML Kit 模型）。
+- 与开题报告引用的"63 项单元测试"存在 6 项差异。本次以实测 57 项为准，未据此判断历史记录有误，待 A 核对计数口径（是否含 sketch-api 的 8 项模拟测试或已移除的用例）。
+- `adb devices` 返回空列表：本轮无连接设备，**未执行安装、权限、旋转、切后台、拍照与相册的真机验收**。构建成功不能替代真机验收。
+- 未做：前置相机（未实现）、Seedream 云手绘（无可用方舟凭据）、跨机型坐标与保存裁剪对照。
+- 下一批：真机 8 项复测记录；抽取 `CaptureController` / `CaptureUiState`；`OutlineTemplate` 与契约对齐。
+
+## 2026-12-11 · B 第一周 D3–D4：拍摄状态机与轮廓模板契约
+
+- 本轮只动 B 自己的模块：新增 `capture/`、`reference/` 两个包与对应单测；**未改界面、未接线 CameraX、未新增权限**。真机回归留到接线之后。
+- D3 · 拍摄状态机（`apps/android/app/src/main/java/com/portraitcoach/app/capture/`）：
+  - `CaptureUiState.kt`（107 行）：纯 Kotlin reducer，字段与 [接口说明](05-data-and-api.md) §6 约定一致——`previewReady / cameraReady / focusMetering / zoomMin / zoomMax / zoomRatio / cue / countdown / countdownEnabled / saving / savedUri / error`，另派生 `shutterEnabled / shutterLabel / cameraHint`。
+  - `CaptureController.kt`（58 行）：沿用 `attach / detach / setReference / capture` 命名，`capture()` 返回 `CaptureCommand{STARTED, BUSY, NOT_READY}`，让界面能区分"已启动 / 忙 / 相机未就绪"。
+  - 把真机 D2 发现的"相机启动期间快门置灰且没有说明"变成可测规则：`shutterLabel` 在未就绪时返回「启动中」，`cameraHint` 返回「相机正在启动，暂不能拍摄」。
+  - 17 项单测覆盖：未就绪不拍照、保存期间重复快门被忽略、倒计时取消不触发快门、切后台取消倒计时、保存成功/失败、失败可重试、`detach` 保留用户偏好、倍率夹紧。
+  - **未接线原因**：接线要改 `MainActivity`，会与 D 的页面工作重叠；按 [三周开发计划](06-delivery-plan.md) §接口交接，先由 D 确认字段清单再合并。
+- D4 · 轮廓模板契约（`apps/android/app/src/main/java/com/portraitcoach/app/reference/OutlineTemplate.kt`）：
+  - 与 `contracts/portraitcoach.v1.openapi.yaml` 的 `OutlineTemplate` 一一对应：`schema_version=1`、`coordinate_space=upright_crop_normalized`、`reference_id`、`source_width/height`、`method=local_outline|cloud_sketch`、`person_lines[{points,closed,detail}]`。
+  - `parse()` 对未知版本、错误坐标空间、未知 `method`、越界坐标、截断 JSON 一律返回 `null`，不向调用方抛异常。
+  - `from(reference, id, width, height)` 生成交接态并**剔除 `detail` 线**：`detail` 是本地编辑辅助（衣服内部强边缘），不属于契约字段。
+  - 与本地 `reference-pose.json`（v1–v4）**并存不覆盖**：后者是编辑态（含 scenery 与 detail），前者是对外交接态。
+  - 11 项单测：契约字段、坐标样例、往返一致、越界与非法输入拒绝、`from()` 过滤 detail。
+  - `ReferenceGeometryTest`（9 项）补齐几何不变量：整幅裁剪不动、裁剪重映射与像素比例更新、`fit()` 不拉伸（竖/方两种视口）、镜像幂等且交换左右语义、线段跨裁剪边被裁切而非丢弃、整段越界被移除、景物线越界整体丢弃。
+- 依赖变更：`testImplementation("org.json:json:20231013")`。Android 的 `org.json` 在单元测试里是 stub（调用即抛），加真实实现后 JSON 往返才可测；仅测试作用域，不影响 APK。
+- 已知边界：EXIF 方向仍由 `ImageDecoder` 自动纠正，代码中没有显式的方向变换，因此**没有"EXIF 四方向"单测**；真机 D2 的成片方向正确只代表 vivo V2609A 一台机型。这一条仍是 B1 的缺口，不能写成已完成。
+- 验证：`./scripts/android.ps1` 通过；单元测试 **94 项全部通过**（基线 57 + 新增 37），Lint **0 问题**，`app-debug.apk` 108.9 MB。本轮无界面改动，因此未做真机回归。
+- 提交：`b31bb78`（状态机 + 契约）、`d2fa957`（更正快门缺陷描述）、`4a51822`（轮廓模板、`ReferenceProvider`、20 项单测），分支 `feat/b-capture-controller`。
+- 文档同步：[接口说明](05-data-and-api.md) §3 补 Android 侧的 `OutlineTemplate` 与本地编辑态并存的说明，§6 把 `CaptureController` / `ReferenceProvider` 两行从"拟抽取、新增交接"改为当前实现状态，避免下一位读者把未接线当成已完成。
+- 下一步：D 确认字段后接 `CameraCaptureController` 并做真机回归；补样图导入成功路径；横屏缺陷交 D 处理。
+
+
+## 2026-12-11 · B 真机复测（第一周 D2，vivo V2609A / Android 17）
+
+- 设备：vivo V2609A（产品名 PD2609），Android 17（SDK 37），1260×2750，density 560，arm64-v8a，序列号 `10AG9218UL001ZD`。结论仅代表该机型与系统，不是跨机型保证。
+- 设备为多用户（0 机主 / 666 XSpace / 999 应用分身）。`adb install` 与 `pm list packages` 必须显式 `--user 0`，否则报 `Shell does not have permission to access user 666`。首次 USB 安装被静默拒绝并使 adb 掉线，重新插拔后成功；判断与 vivo「USB调试（安全设置）」或锁屏策略有关，未在代码侧定位。
+- 通过项（截图与日志存放在仓库外 `D:\android-toolchain\_device-evidence\`，不提交）：
+  - 安装、启动无崩溃；后置预览正常。
+  - 端侧姿态检测与构图提示生效：画面出现人物时给出单条提示，例如「让人物在画面中大一些，可适当变焦」「把人物放到画面更下方」，与 0.15.0 行为一致。
+  - 快门保存到 MediaStore `Pictures/PortraitCoach/PortraitCoach_<uuid>.jpg`，实测 3072×3800、4.39 MB，方向正确。
+  - **成片不含辅助线**：拉回原图逐像素查看无虚线轮廓，符合开题 8.1「辅助线不写入成片」。
+  - **预览有效区 1148×1420（比例 0.8085）与成片 3072×3800（0.8084）一致**：UseCaseGroup + ViewPort 与 FILL_CENTER 在该机型上未出现裁剪错位，属 T02 的正向证据，仅此一台。
+  - 应用内相册可打开、显示成片，含「全部 / 收藏」筛选与「本应用拍摄 · 原图保留在设备上」。
+  - 点按对焦可用，界面回显「对焦完成，可以拍摄」。
+  - 切后台再回前台：预览与检测均恢复。
+  - 样图导入的**失败分支正确**：选到不适合的图后提示「请选单人样图，确保头、双肩和腰部清楚可见」，且未覆盖原模板。
+- 未通过或待修：
+  - **横屏不可用**：切到横屏后预览区高度被压为 0，界面只剩缩放条、提示卡和三个按钮，无法取景或对齐。布局归属 D；B 需在同一改动里复核旋转后轮廓坐标。
+  - **相机重绑窗口内快门置灰且没有说明**：16:17:48–16:18:02 期间 `dumpsys media.camera` 记录 6 次 CONNECT/DISCONNECT；该窗口 `capture == null`，快门按钮被 `enabled = capture != null` 置灰（`MainActivity.kt:368`），点击无效，但底部文案仍是「点按画面对焦 · 原图不含辅助框」，用户看不出是相机正在启动。`takePhoto()` 另有一层 `capture ?: return` 兜底，同样没有提示。修正方向：按钮文案改为「启动中」并给一句说明，已在 `CaptureUiState` 中以 `shutterEnabled` / `shutterLabel` / `cameraHint` 三个派生字段实现，等待接线。
+  - 拍摄设置对话框内容超出屏幕，需滚动才能看到「导入拍照样图」，高密度屏首屏不可见。
+- 未完成：样图导入的**成功路径**尚未在真机验证。Photo Picker 只展示 MediaStore 已索引的媒体，`adb push` 到 `Pictures/` 的文件不会被索引；`MEDIA_SCANNER_SCAN_FILE` 广播与 `content insert` 在 Android 17 上均无效，需人工在设备上选择一张真实人像。
+- 本轮未验证：前置相机（未实现）、变焦后的轮廓跟随精度、跨机型对比、云端 Seedream（无可用凭据）。
+
 ## 2026-09-30 · 续接：样图导入 0.11.0
 
 - 续接上轮未交付工作：上轮已实现导入解析与几何测试，尚未生成独立发布文件、补齐日志。本轮核对代码并修复确认弹窗内保存错误提示，继续最终构建验证。
