@@ -14,6 +14,8 @@ build/
 DerivedData/
 __pycache__/
 .venv/
+.data/
+.pytest_cache/
 node_modules/
 datasets/private/
 uploads/

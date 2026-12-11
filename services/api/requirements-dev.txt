@@ -1,0 +1,5 @@
+-r requirements.txt
+httpx==0.28.1
+pytest>=8,<10
+jsonschema>=4,<5
+PyYAML>=6,<7

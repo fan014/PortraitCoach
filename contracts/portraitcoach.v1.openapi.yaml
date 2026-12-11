@@ -3,9 +3,11 @@ info:
   title: PortraitCoach API
   version: 0.1.0
   description: >
-    开发契约。x-status 区分 implemented（代码中已有）、mvp（首轮）、
-    gated（受功能开关控制）与 planned（后续）。未标注 implemented 的接口尚未部署。
+    开发契约。x-status 区分 implemented（代码中已有）、mvp（计划在首轮实现）、
+    gated（受功能开关控制）与 planned（后续）。代码实现与环境部署分别确认。
 servers:
+  - url: http://127.0.0.1:8000
+    description: 本地业务 API，默认使用模拟图源联调
   - url: https://api.example.invalid
     description: 示例地址，替换成实际测试环境
 security:
@@ -16,7 +18,7 @@ paths:
       operationId: issueSession
       summary: 使用预发测试凭据创建受限会话
       description: 无请求体。返回会话令牌，允许访问自己的任务和参考图。离线本地拍摄无需会话。
-      x-status: mvp
+      x-status: implemented
       security: [{ PilotBearer: [] }]
       responses:
         '201':
@@ -29,7 +31,7 @@ paths:
     get:
       operationId: getProviderCapabilities
       summary: 查询当前可用的图片来源及能力
-      x-status: mvp
+      x-status: implemented
       responses:
         '200':
           description: 能力列表。来源能力不替代单张素材的权限
@@ -45,7 +47,7 @@ paths:
     post:
       operationId: createSearchJob
       summary: 从旅行计划创建图片检索任务
-      x-status: mvp
+      x-status: implemented
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -67,7 +69,7 @@ paths:
     get:
       operationId: getJob
       summary: 查询搜索、分析或后续任务进度
-      x-status: mvp
+      x-status: implemented
       responses:
         '200':
           description: 当前任务。排队和运行中可附带 Retry-After 秒数
@@ -80,7 +82,7 @@ paths:
       operationId: cancelJob
       summary: 取消排队或执行中的任务
       description: 成功取消后返回 cancelled。执行中的上游可能继续运行，后到结果不发布。已取消任务可重复调用，其他终态返回 409。
-      x-status: mvp
+      x-status: implemented
       responses:
         '200':
           description: 已取消任务
@@ -94,7 +96,7 @@ paths:
       operationId: listSearchResults
       summary: 读取已成功结束的搜索结果
       description: 组按行程顺序，组内按相关性排序。使用 group_id 将后续页合并到同组。任务排队或运行中返回 409，非搜索任务或不可访问返回 404。
-      x-status: mvp
+      x-status: implemented
       parameters:
         - { $ref: '#/components/parameters/Cursor' }
         - { $ref: '#/components/parameters/Limit' }
@@ -111,7 +113,7 @@ paths:
       operationId: createReference
       summary: 将有权限的候选图或已上传图片登记为私人参考图
       description: 候选图必须属于当前会话且允许下载和本地衍生。已上传图片分支限启用云手绘时使用。重放会重新检查素材权限。
-      x-status: mvp
+      x-status: implemented
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -133,7 +135,7 @@ paths:
       operationId: getReference
       summary: 读取自己的参考图和短期原图地址
       description: 重新验证访问及下载范围，客户端只缓存允许本地使用的素材。过期签名可调用本接口刷新。
-      x-status: mvp
+      x-status: implemented
       responses:
         '200':
           description: 参考图
@@ -146,7 +148,7 @@ paths:
       operationId: deleteReference
       summary: 撤销参考图访问并排队清理
       description: 立即停止签发访问链接，随后清理本服务控制的衍生数据。相同幂等键重放原清理任务。
-      x-status: mvp
+      x-status: implemented
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       responses:
         '202': { $ref: '#/components/responses/JobAccepted' }

@@ -37,13 +37,14 @@
 
 ## 项目目录
 
-主目录：`D:\Projects\PortraitCoach`。`apps/android` 已建立原生验证工程；`services/sketch-api` 提供火山引擎 Seedream 5.0 Flash 手绘转换后端，配置方式见其 README。其余目录仍为职责占位。
+主目录：`D:\Projects\PortraitCoach`。`apps/android` 提供 Android 原型，`services/sketch-api` 提供 Seedream 手绘转换网关，`services/api` 提供可在本机联调的内测业务接口。
 
 从阅读产品需求和乌镇案例开始，再依据研发计划开展相机与剪影技术验证。
 
 ## 开发与工作记录
 
 - [Android 构建与真机验证](apps/android/README.md)
+- [业务 API 启动与 C/D 联调](services/api/README.md)
 - [持续工作日志](docs/WORKLOG.md)
 - 使用已有 `D:\android-toolchain`：在项目根目录运行 `./scripts/android.ps1`，执行 Debug 构建与 Lint。
 
