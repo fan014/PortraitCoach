@@ -60,6 +60,7 @@ python -m pytest -q services/worker/tests
 | 杭州两日（断桥 / 灵隐寺） | 直接调用 SearchBackend | `outcome=full`；来源 `ok`，保留 20 条；两组各 10 条，地点证据均为 `matched`；包含 CC0、CC BY、CC BY-SA 等许可 |
 | 乌镇两日（仅西栅组） | 直接调用 SearchBackend 且开启媒体采集 | 10 条候选，其中 4 张按 `max_media_per_group` 下载并写入 `media_key`；其余保持仅展示 |
 | 杭州两日（断桥 / 灵隐寺） | 完整 HTTP 接口 + 内联 Worker | 会话 201，提交 202，任务约 7 秒后 `succeeded`；结果接口返回 20 条、2 组、来源 `ok`。此次关闭了媒体采集，用于验证 API/任务/结果链路 |
+| 杭州两日（断桥 / 灵隐寺） | 完整 HTTP 接口 + 媒体采集 + 选图交接 | 任务成功，20 条中 8 条可下载可衍生（每组 4 条）；选一条 CC-BY-4.0 候选 `POST /v1/references` 返回 201，随后签名媒体地址返回 200 `image/jpeg`（440,720 字节） |
 
 另外，`GET /v1/providers/capabilities` 返回 `wikimedia_commons`，说明 A 的
 `PORTRAITCOACH_SEARCH_BACKEND=portraitcoach_worker.backend:create_backend` 能正常加载。
@@ -78,6 +79,29 @@ python -m portraitcoach_worker "乌镇两日。第一天西栅河边拍全身，
 
 完整 HTTP 任务使用 `scripts/start-search-api.ps1`；首次可先设同样两个环境变量并加
 `-NoMedia`，观察 `outcome`、`sources` 和每组数量后再开启媒体采集。
+
+## 备用来源调研（未接入）
+
+Commons 已在真实网络跑通，因此第一周不为了“国内源”而替换首源。仍记录备用判断，避免
+后续重复踩坑：
+
+- 国内内容平台（小红书、抖音、微博等）的官方开放能力按 `docs/04` 的核验没有面向本项目
+  的通用图片搜索/全网检索权限；不走非官方抓取。
+- 百度智能云、腾讯云的“图像搜索”是向**自有图片库**做相似图检索，不是公网图片搜索，
+  [百度图像搜索文档](https://ai.baidu.com/ai-doc/IMAGESEARCH/Uk3bczr77)、
+  [腾讯云图像搜索文档](https://cloud.tencent.cn/document/product/1589/74554)中的接口
+  不能替代本项目的图源适配器。
+- 高德 Web 服务的 POI 搜索可返回 `photos`（`title`、`url`），
+  [官方文档](https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch)
+  显示需要 Web 服务 Key；它更接近“景点实景图/场景参考”，不是单人旅行人像姿态参考，
+  且照片的再使用/衍生授权需要另行核实，第一周未接入。
+- Pexels / Pixabay / Unsplash 的官方 API 在当前网络可达，但无 Key 时分别返回 401/400，
+  站点页面返回 403；它们不是国内源，后续有 Key 时可作为国际备选，并需复核许可中的
+  人物、分发和修改限制。
+- 自有授权图库仍是最稳的兜底，但目前没有真实授权素材。
+
+如果 Commons 在部署网络不可达，优先检查代理/DNS/HTTPS、User-Agent 和请求频率；仍不可达
+时再评估上述带 Key 的备选或高德场景图，不能改用无授权抓取。
 
 ## 仍待完成
 
