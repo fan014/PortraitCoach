@@ -92,11 +92,11 @@ def deadline():
 
 def test_full_search_returns_groups_media_and_source_report():
     results = {
-        "Wuzhen Xizha": SourceSearchResult(
+        "Wuzhen Xizha people": SourceSearchResult(
             (make_item("x1"), make_item("x2", description="Wuzhen")),
             "ok",
         ),
-        "Wuzhen Dongzha": SourceSearchResult(
+        "Wuzhen Dongzha people": SourceSearchResult(
             (make_item("d1", description="Wuzhen Dongzha"), make_item("d2", description="Wuzhen Dongzha")),
             "ok",
         ),
@@ -119,7 +119,7 @@ def test_license_and_location_filtering_are_applied_before_results():
         make_item("unknown", license_name="GFDL"),
         make_item("city", description="Wuzhen", license_name="CC0"),
     )
-    fake = FakeSource({"Wuzhen Xizha": SourceSearchResult(items, "ok")})
+    fake = FakeSource({"Wuzhen Xizha people": SourceSearchResult(items, "ok")})
     batch = PortraitCoachSearchBackend(fake).search(request(ONE_GROUP), deadline=deadline())
     returned = {item.title: item for item in batch.groups[0].items}
     assert "photo unknown" not in returned
@@ -139,8 +139,8 @@ def test_license_and_location_filtering_are_applied_before_results():
 
 def test_partial_source_failure_still_returns_other_groups():
     results = {
-        "Wuzhen Xizha": SourceSearchResult((make_item("x1"), make_item("x2")), "ok"),
-        "Wuzhen Dongzha": SourceSearchResult((), "rate_limited", "PROVIDER_RATE_LIMITED"),
+        "Wuzhen Xizha people": SourceSearchResult((make_item("x1"), make_item("x2")), "ok"),
+        "Wuzhen Dongzha people": SourceSearchResult((), "rate_limited", "PROVIDER_RATE_LIMITED"),
     }
     batch = make_backend(results).search(request(GOLDEN), deadline=deadline())
     assert batch.outcome == "partial"
@@ -151,7 +151,7 @@ def test_partial_source_failure_still_returns_other_groups():
 
 
 def test_all_sources_failing_raises_unavailable():
-    batch = make_backend({"Wuzhen Xizha": SourceSearchResult((), "rate_limited", "PROVIDER_RATE_LIMITED")})
+    batch = make_backend({"Wuzhen Xizha people": SourceSearchResult((), "rate_limited", "PROVIDER_RATE_LIMITED")})
     with pytest.raises(SearchUnavailable):
         batch.search(request(ONE_GROUP), deadline=deadline())
 
@@ -165,7 +165,7 @@ def test_empty_search_is_structured():
 
 
 def test_provider_selection_is_respected():
-    backend = make_backend({"Wuzhen Xizha": SourceSearchResult((make_item("x1"),), "ok")})
+    backend = make_backend({"Wuzhen Xizha people": SourceSearchResult((make_item("x1"),), "ok")})
     with pytest.raises(SearchUnavailable):
         backend.search(request(ONE_GROUP, providers=["other"]), deadline=deadline())
     selected = backend.search(request(ONE_GROUP, providers=["wikimedia_commons", "other"]), deadline=deadline())
@@ -176,10 +176,68 @@ def test_provider_selection_is_respected():
 
 def test_duplicate_image_across_groups_is_returned_once():
     results = {
-        "Wuzhen Xizha": SourceSearchResult((make_item("same"), make_item("same2")), "ok"),
-        "Wuzhen Dongzha": SourceSearchResult((make_item("same"), make_item("same2")), "ok"),
+        "Wuzhen Xizha people": SourceSearchResult((make_item("same"), make_item("same2")), "ok"),
+        "Wuzhen Dongzha people": SourceSearchResult((make_item("same"), make_item("same2")), "ok"),
     }
     batch = make_backend(results).search(request(GOLDEN), deadline=deadline())
     assert len(batch.groups) == 1
     assert batch.groups[0].group_id == "day1_xizha_waterside"
     assert {item.title for item in batch.groups[0].items} == {"photo same", "photo same2"}
+
+
+def test_person_cue_items_are_preferred_when_available():
+    results = {
+        "Wuzhen Xizha people": SourceSearchResult((
+            make_item("scenery", description="Wuzhen Xizha night view"),
+            make_item("people", description="People posing in Wuzhen Xizha"),
+        ), "ok"),
+    }
+    batch = make_backend(results).search(request(ONE_GROUP), deadline=deadline())
+    assert [item.title for item in batch.groups[0].items] == ["photo people"]
+
+
+def test_scenery_is_kept_when_no_person_cue_exists():
+    results = {
+        "Wuzhen Xizha people": SourceSearchResult((
+            make_item("scenery", description="Wuzhen Xizha night view"),
+            make_item("scenery2", description="Wuzhen Xizha water town"),
+        ), "ok"),
+    }
+    batch = make_backend(results).search(request(ONE_GROUP), deadline=deadline())
+    assert {item.title for item in batch.groups[0].items} == {"photo scenery", "photo scenery2"}
+
+
+def test_off_topic_aircraft_is_removed():
+    results = {
+        "Wuzhen Xizha people": SourceSearchResult((
+            make_item("aircraft", description="Wuzhen-5 Chinese Aviation Museum aircraft"),
+            make_item("people", description="People posing in Wuzhen Xizha"),
+        ), "ok"),
+    }
+    batch = make_backend(results).search(request(ONE_GROUP), deadline=deadline())
+    assert [item.title for item in batch.groups[0].items] == ["photo people"]
+
+
+def test_strict_filter_can_make_a_group_empty_instead_of_returning_scenery():
+    results = {
+        "Wuzhen Xizha people": SourceSearchResult((
+            make_item("scenery", description="Wuzhen Xizha night view"),
+        ), "ok"),
+    }
+    batch = make_backend(results, portrait_filter="strict").search(request(ONE_GROUP), deadline=deadline())
+    assert batch.outcome == "empty"
+    assert batch.groups == []
+
+
+def test_fallback_can_add_person_items_when_base_has_only_scenery():
+    results = {
+        "Wuzhen Xizha people": SourceSearchResult((
+            make_item("scenery", description="Wuzhen Xizha night view"),
+            make_item("scenery2", description="Wuzhen Xizha water town"),
+        ), "ok"),
+        "Wuzhen Xizha": SourceSearchResult((
+            make_item("people", description="People posing in Wuzhen Xizha"),
+        ), "ok"),
+    }
+    batch = make_backend(results).search(request(ONE_GROUP), deadline=deadline())
+    assert [item.title for item in batch.groups[0].items] == ["photo people"]

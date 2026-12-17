@@ -1,20 +1,20 @@
-# PortraitCoach C · 行程找图 Worker（第一周）
+# PortraitCoach C · 行程找图 Worker（第一、二周）
 
-本目录实现 C 角色第一周的最小链路：
+本目录实现 C 角色的行程找图链路：
 
-- 中文多日行程 → 按天/景点/场景分组 → 查询词；
+- 中文多日行程 → 按天/景点/场景分组 → 人像优先的查询词；
 - 首个真实来源适配器：**Wikimedia Commons**；
 - 逐图许可分类、来源/作者/许可链接记录；
-- 基础去重（来源 ID、内容 SHA-1、规范化来源 URL）和确定性排序；
+- 去重、地点/人像证据排序，以及按标题/描述/分类的人像线索过滤；
 - 只有允许下载且允许衍生的图片才会下载、校验并原子写入共享媒体目录；
 - 以 A 的 `SearchBackend` 接口接入业务 API。
 
 公开的 Openverse/Brave 在当前探测网络超时，Commons 的旧 `list=search` 接口返回过
-`cirrussearch-too-busy-error`；REST 搜索接口成功返回过真实页面。高频探测会触发 429，
-因此适配器默认每次请求间隔 1 秒、只使用前 3 条查询，并在收到 429 时如实报告
-`rate_limited`，不轮换身份、不继续重试。2026-12-17 已用两套验收行程和完整 HTTP
-任务完成真实运行；首次实测使用 `PORTRAITCOACH_COMMONS_MAX_QUERIES=1` 与 2 秒间隔，
-结果和限制见 `docs/10-c-week1-search.md`。
+`cirrussearch-too-busy-error`；REST 搜索接口成功返回过真实页面。高频探测会触发限制，
+因此适配器默认每次请求间隔 1 秒、只使用前 3 条查询，并在收到限流响应时如实报告，
+不轮换身份、不继续重试。2026-12-17 已用两套验收行程、完整 HTTP 任务和 reference
+媒体交接完成真实运行；第一周结果见 `docs/10-c-week1-search.md`，第二周的人像相关性、
+过滤和实测见 `docs/11-c-week2-relevance.md`。
 
 ## 目录
 
@@ -22,14 +22,15 @@
 portraitcoach_worker/
   catalog.py          地名、场景、风格的小型规则词表
   itinerary.py        行程切分、分组、查询词生成
+  relevance.py        人像线索、明显无关内容与安全词过滤
   rights.py           Commons 许可 → 项目 Rights 字段
-  dedupe.py           去重和第一周基础排序
+  dedupe.py           去重和相关度排序
   media.py            图片签名/尺寸校验与内容寻址媒体文件
   http_client.py      HTTPS + 域名白名单 + 大小/超时限制
   sources/wikimedia.py  Commons 搜索、imageinfo、媒体读取
   backend.py          A 接口实现与 create_backend 工厂
   __main__.py         本地 CLI
-tests/                48 个离线单元测试
+tests/                59 个离线单元测试
 ```
 
 ## 运行前
@@ -82,6 +83,7 @@ python -m portraitcoach_worker "乌镇两日。第一天西栅河边拍全身，
 | `PORTRAITCOACH_FETCH_MEDIA` | `1` | 是否把允许衍生的图下载到共享媒体目录 |
 | `PORTRAITCOACH_COMMONS_MAX_QUERIES` | `3` | 每个分组最多实际发出的查询数 |
 | `PORTRAITCOACH_COMMONS_REQUEST_INTERVAL` | `1.0` | 两次 Commons 请求的最小间隔秒数 |
+| `PORTRAITCOACH_PORTRAIT_FILTER` | `auto` | 人像线索过滤：`auto` 有线索时只保留线索、无线索时保留候选；`strict` 只保留线索；`off` 只排序 |
 | `PORTRAITCOACH_WIKIMEDIA_USER_AGENT` | 项目默认 UA | 部署时建议加入可联系的项目/团队标识 |
 
 业务 API 的其余变量见 `services/api/README.md`。`start-search-api.ps1` 已经把
@@ -100,13 +102,15 @@ python -m portraitcoach_worker "乌镇两日。第一天西栅河边拍全身，
 `verified` 的含义是“按来源元数据核对”，不是法律审查。人物肖像权、商标权等仍可能
 独立存在。
 
-## 第一周已完成 / 未完成
+## 当前完成 / 下一步
 
 已完成：规则解析、C1 分组和查询词、Commons 首源（REST 搜索 + imageinfo）、权限映射、
-去重、基础排序、媒体校验/落盘、SearchBackend 工厂、离线单元测试；两套验收行程已在
-真实来源返回候选，完整 API 下也走过“任务 → 结果 → reference → 可读媒体”。
+去重、实际证据排序、人像线索过滤、明显无关/安全和地理同名词防护、媒体校验/落盘、
+SearchBackend 工厂、59 项离线单元测试；两套验收行程已在真实来源返回候选，完整 API
+下也走过“任务 → 结果 → reference → 可读媒体”。第二周真实运行中，乌镇两日返回
+2+1 条、杭州两日返回 4+4 条（地点证据和人像线索优先，数量比第一周少）。
 
-未完成（第二、三周）：自动判断图片是否有人物/主体是否清晰、风格与可复现性完整排序、
-跨任务图片复用和撤销重验、第二个来源/通用索引、真实样本的人工评估。当前
-`location_match` 主要依据 Commons 的标题/描述/分类文字证据；仅匹配到城市时标为
-`similar_scene`。
+下一步：更可靠的眼/脸/主体检测和质量判定（当前只是可解释的文本线索，不是图像级
+人物分割）、更完整排序、跨任务去重与撤销重验、第二个来源/通用索引，以及东栅这类
+低覆盖景点的召回。当前 `location_match` 主要依据 Commons 的标题/描述/分类文字证据；
+仅匹配到城市时标为 `similar_scene`。

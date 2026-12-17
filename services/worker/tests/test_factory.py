@@ -17,3 +17,5 @@ def test_backend_factory_is_importable_by_the_business_api(scratch_dir, monkeypa
     assert capabilities[0].provider_id == "wikimedia_commons"
     assert capabilities[0].keyword_search is True
     assert capabilities[0].media_fetch is True
+    monkeypatch.setenv("PORTRAITCOACH_PORTRAIT_FILTER", "strIct")
+    assert load_backend(settings).portrait_filter == "strict"

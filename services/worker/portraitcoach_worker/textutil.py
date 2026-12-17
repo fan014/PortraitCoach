@@ -58,6 +58,10 @@ def find_alias_matches(
             continue
         start_guard = r"(?<![A-Za-z0-9])" if _ASCII_ALNUM_RE.match(alias[0]) else ""
         end_guard = r"(?![A-Za-z0-9])" if _ASCII_ALNUM_RE.match(alias[-1]) else ""
+        if end_guard:
+            # Do not treat a model designation such as "WuZhen-5" or
+            # "Wuzhen_5" as the travel destination.
+            end_guard += r"(?![-_]\d)"
         pattern = re.compile(start_guard + re.escape(alias) + end_guard, re.IGNORECASE)
         for match in pattern.finditer(text):
             span = (match.start(), match.end())

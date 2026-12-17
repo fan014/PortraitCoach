@@ -19,6 +19,7 @@ from portraitcoach_api.search import SearchUnavailable
 from .dedupe import dedupe_groups
 from .itinerary import PlannedGroup, parse_itinerary
 from .models import FoundCandidate, SourceItem, SourceSearchResult
+from .relevance import combine_evidence, is_off_topic, metadata_has_person, query_has_person
 from .rights import classify_license
 from .sources.wikimedia import WikimediaCommonsSource
 from .textutil import find_alias_matches
@@ -26,6 +27,7 @@ from .textutil import find_alias_matches
 DEFAULT_MAX_GROUPS = 8
 DEFAULT_MAX_ITEMS_PER_GROUP = 10
 DEFAULT_MAX_MEDIA_PER_GROUP = 4
+DEFAULT_PORTRAIT_FILTER = "auto"
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -96,12 +98,14 @@ class PortraitCoachSearchBackend:
         max_items_per_group: int = DEFAULT_MAX_ITEMS_PER_GROUP,
         max_media_per_group: int = DEFAULT_MAX_MEDIA_PER_GROUP,
         min_fallback_results: int = 2,
+        portrait_filter: str = DEFAULT_PORTRAIT_FILTER,
     ) -> None:
         self.source = source
         self.max_groups = max_groups
         self.max_items_per_group = max_items_per_group
         self.max_media_per_group = max_media_per_group
         self.min_fallback_results = min_fallback_results
+        self.portrait_filter = portrait_filter if portrait_filter in {"auto", "strict", "off"} else "auto"
 
     def capabilities(self) -> list[ProviderCapability]:
         return self.source.capabilities()
@@ -115,6 +119,9 @@ class PortraitCoachSearchBackend:
         for item in source_result.items:
             decision = classify_license(item.license_short_name, item.license_url)
             if not decision.recognized or not decision.preview_allowed:
+                continue
+            evidence = combine_evidence(item)
+            if is_off_topic(evidence):
                 continue
             location_match, location_evidence = _location(group, item)
             rights = Rights(
@@ -144,8 +151,20 @@ class PortraitCoachSearchBackend:
                 original_height=item.height,
                 media_url=item.media_url,
                 query=item.query,
+                portrait_cue=metadata_has_person(evidence),
+                portrait_query=query_has_person(item.query),
             ))
         return converted
+
+    def _filter_portrait(self, candidates: list[FoundCandidate]) -> list[FoundCandidate]:
+        if self.portrait_filter == "off" or not candidates:
+            return candidates
+        with_cue = [candidate for candidate in candidates if candidate.portrait_cue]
+        if self.portrait_filter == "strict":
+            return with_cue
+        # auto: prefer person-cue hits when any exist, but do not turn a
+        # missing metadata cue into an empty group.
+        return with_cue if with_cue else candidates
 
     def search(self, query: SearchRequest, *, deadline: int) -> SearchBatch:
         if not self.source.enabled:
@@ -187,11 +206,16 @@ class PortraitCoachSearchBackend:
                 continue
             base_result = self.source.search(group.queries, deadline=deadline)
             note(base_result)
-            converted = self._convert(group, base_result)
+            base_converted = self._convert(group, base_result)
+            converted = self._filter_portrait(base_converted)
             combined_items = list(base_result.items)
+            needs_people = (
+                self.portrait_filter != "off"
+                and not any(candidate.portrait_cue for candidate in base_converted)
+            )
 
             should_fallback = (
-                len(converted) < self.min_fallback_results
+                (len(converted) < self.min_fallback_results or needs_people)
                 and group.fallback_queries
                 and base_result.status in {"ok", "empty"}
                 and now() < deadline
@@ -204,7 +228,7 @@ class PortraitCoachSearchBackend:
                     tuple(combined_items),
                     "ok" if not had_failure else "partial",
                 )
-                converted = self._convert(group, combined)
+                converted = self._filter_portrait(self._convert(group, combined))
             raw_groups.append((group, converted))
 
         deduped = dedupe_groups([(group.group_id, candidates) for group, candidates in raw_groups])
@@ -319,4 +343,9 @@ def create_backend(settings: object) -> PortraitCoachSearchBackend:
         request_interval=_env_float("PORTRAITCOACH_COMMONS_REQUEST_INTERVAL", 1.0),
         user_agent=os.environ.get("PORTRAITCOACH_WIKIMEDIA_USER_AGENT") or None,
     )
-    return PortraitCoachSearchBackend(source)
+    return PortraitCoachSearchBackend(
+        source,
+        portrait_filter=os.environ.get(
+            "PORTRAITCOACH_PORTRAIT_FILTER", DEFAULT_PORTRAIT_FILTER
+        ).strip().lower(),
+    )

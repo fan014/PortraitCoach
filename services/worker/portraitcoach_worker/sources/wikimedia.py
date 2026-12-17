@@ -8,6 +8,7 @@ query volume low and reports rate limiting instead of retrying aggressively.
 """
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Callable, Iterable
@@ -28,6 +29,7 @@ SUPPORTED_MIME = frozenset({"image/jpeg", "image/png"})
 DEFAULT_USER_AGENT = (
     "PortraitCoach/0.1 (internal pilot; https://github.com/fan014/PortraitCoach)"
 )
+logger = logging.getLogger(__name__)
 
 
 def _failure_status(exc: HttpFetchError) -> SourceStatus:
@@ -204,6 +206,10 @@ class WikimediaCommonsSource:
             try:
                 pages = self._search_titles(query, deadline, limit_per_query)
             except HttpFetchError as exc:
+                logger.warning(
+                    "commons search failed kind=%s status=%s retry_after=%s",
+                    exc.kind, exc.status, exc.retry_after,
+                )
                 first_query_failure = exc
                 # Rate limiting and deadlines are shared by the rest of the
                 # source; stop rather than hammering the API.
@@ -244,6 +250,10 @@ class WikimediaCommonsSource:
             try:
                 pages = self._imageinfo_batch(batch, deadline)
             except HttpFetchError as exc:
+                logger.warning(
+                    "commons imageinfo failed kind=%s status=%s retry_after=%s",
+                    exc.kind, exc.status, exc.retry_after,
+                )
                 info_failure = exc
                 break
             info_successes += 1

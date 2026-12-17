@@ -32,11 +32,13 @@ def _identity_keys(candidate: FoundCandidate) -> set[str]:
     return keys
 
 
-def candidate_rank(candidate: FoundCandidate) -> tuple[int, int, int, int, int, int]:
+def candidate_rank(candidate: FoundCandidate) -> tuple[int, int, int, int, int, int, int, int]:
     min_side = min(candidate.original_width or 0, candidate.original_height or 0)
     pixels = (candidate.original_width or 0) * (candidate.original_height or 0)
     return (
+        int(candidate.portrait_cue),
         _MATCH_ORDER.get(candidate.location_match, 0),
+        int(candidate.portrait_query),
         int(candidate.rights.derivation_allowed),
         int(candidate.media_key is not None),
         min_side,

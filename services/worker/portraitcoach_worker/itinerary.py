@@ -207,11 +207,23 @@ def _queries(
 
     focus_en = target_en or scene_en or "travel"
     focus_zh = target_zh or scene_zh or "旅行"
+    city_en = city.english[0] if city is not None else ""
+    city_people = _join_unique(city_en, "people") if city_en else ""
+    city_group = place is not None and place.kind == "city"
 
-    queries: list[str] = [
-        focus_en,
-        _join_unique(focus_en, "people"),
-    ]
+    # Week 2 prioritises person-bearing queries.  A generic city-level
+    # "people" query is only used when the itinerary itself named the city;
+    # otherwise it would inject the same town-wide images into every
+    # attraction group and cross-group dedupe would starve later groups.
+    specific_people_focus = focus_en
+    if city_group and scene_en:
+        specific_people_focus = _join_unique(focus_en, scene_en)
+    queries: list[str] = [_join_unique(specific_people_focus, "people")]
+    if city_group and scene_en and city_people:
+        queries.append(city_people)
+    elif scenes and not city_group:
+        queries.append(_join_unique(focus_en, scene_en, "people"))
+
     if shot_en or style_en:
         queries.append(_join_unique(focus_en, shot_en, style_en, "portrait"))
     elif scene_en:
@@ -220,7 +232,7 @@ def _queries(
         queries.append(_join_unique(focus_en, "portrait"))
 
     # Chinese query retains the extracted Chinese scene/shot/style terms.  A
-    # source may choose to stop after the higher-recall English queries.
+    # source may choose to stop after the person-focused English queries.
     queries.append(_join_unique(focus_zh, scene_zh, shot_zh, style_zh, "人像"))
 
     deduped: list[str] = []
@@ -228,14 +240,32 @@ def _queries(
         if query and query not in deduped:
             deduped.append(query)
 
+    # If person-focused queries produce too little, try the broad location
+    # query, a city+scene query, and a country-level scene query before
+    # falling back to a worldwide scene.  The backend labels these hits as
+    # similar_scene; the city/country terms keep the inspiration relevant
+    # instead of returning an arbitrary alley anywhere in the world.
     fallback: list[str] = []
-    if place is not None and scenes:
-        fallback = [
-            _join_unique(scenes[0][0].english[0], "people"),
-            _join_unique(scenes[0][1], "人像"),
-        ]
+    if focus_en:
+        fallback.append(focus_en)
+    if scenes:
+        scene_en_one = scenes[0][0].english[0]
+        if city_en:
+            fallback.append(_join_unique(city_en, scene_en_one))
+            fallback.append(_join_unique(city_en, scene_en_one, "people"))
+        fallback.append(_join_unique("China", scene_en_one, "people"))
+        fallback.append(_join_unique(scene_en_one, "people"))
+        fallback.append(_join_unique(scenes[0][1], "人像"))
+        fallback.append(_join_unique(scene_en_one, "portrait"))
+    if not fallback:
+        fallback = ["travel people", "旅行 人像"]
 
-    return tuple(deduped[:4]), tuple(fallback)
+    fallback_deduped: list[str] = []
+    for query in fallback:
+        if query and query not in deduped and query not in fallback_deduped:
+            fallback_deduped.append(query)
+
+    return tuple(deduped[:4]), tuple(fallback_deduped[:4])
 
 
 def parse_itinerary(

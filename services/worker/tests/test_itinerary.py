@@ -14,11 +14,16 @@ def test_golden_itinerary_is_grouped_by_day_and_place():
     assert (second.day, second.place, second.scene, second.city, second.shot) == (
         2, "东栅", "巷道", "乌镇", "half_body",
     )
-    assert first.queries[0] == "Wuzhen Xizha"
-    assert "Wuzhen Xizha people" in first.queries
+    assert first.queries[0] == "Wuzhen Xizha people"
+    assert first.queries[1] == "Wuzhen Xizha waterside people"
+    assert "Wuzhen Xizha full body natural portrait" in first.queries
     assert any("人像" in query for query in first.queries)
-    assert first.fallback_queries == ("waterside people", "河边 人像")
-    assert second.fallback_queries == ("alley people", "巷道 人像")
+    assert first.fallback_queries == (
+        "Wuzhen Xizha", "Wuzhen waterside", "Wuzhen waterside people", "China waterside people",
+    )
+    assert second.fallback_queries == (
+        "Wuzhen Dongzha", "Wuzhen alley", "Wuzhen alley people", "China alley people",
+    )
 
 
 def test_child_attraction_wins_over_parent_and_shot_is_per_day():
@@ -51,8 +56,10 @@ def test_scene_only_day_uses_destination_context_without_claiming_a_place():
     assert first.place is None
     assert first.city == "乌镇"
     assert first.scene == "临水"
-    assert first.queries[0] == "Wuzhen waterside"
-    assert "Wuzhen waterside" in first.queries[1]
+    assert first.queries[0] == "Wuzhen waterside people"
+    assert "Wuzhen waterside portrait" in first.queries
+    assert "Wuzhen people" not in first.queries
+    assert first.fallback_queries[0] == "Wuzhen waterside"
 
 
 def test_unknown_text_still_produces_one_low_confidence_group():
@@ -62,7 +69,9 @@ def test_unknown_text_still_produces_one_low_confidence_group():
     assert group.place is None and group.scene is None
     assert group.confidence == "low"
     assert group.shot == "half_body"
-    assert group.queries == ("travel", "travel people", "travel half body portrait", "旅行 半身 人像")
+    assert group.queries == (
+        "travel people", "travel half body portrait", "旅行 半身 人像",
+    )
 
 
 def test_preferences_are_used_and_text_shot_overrides_default():
@@ -86,3 +95,12 @@ def test_generated_queries_do_not_contain_the_whole_itinerary():
         for query in (*group.queries, *group.fallback_queries):
             assert itinerary not in query
             assert "酒店" not in query
+
+
+def test_attraction_groups_do_not_share_a_generic_city_people_query():
+    plan = parse_itinerary(GOLDEN)
+    for group in plan.groups:
+        assert "Wuzhen people" not in group.queries
+    city_group = parse_itinerary("乌镇两日。第一天乌镇河边拍照，第二天东栅巷道拍半身。").groups[0]
+    assert city_group.place == "乌镇"
+    assert "Wuzhen people" in city_group.queries

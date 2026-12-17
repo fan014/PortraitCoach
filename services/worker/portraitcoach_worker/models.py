@@ -59,3 +59,5 @@ class FoundCandidate:
     media_url: str | None
     media_key: str | None = None
     query: str | None = None
+    portrait_cue: bool = False
+    portrait_query: bool = False
