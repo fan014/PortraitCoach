@@ -287,12 +287,15 @@ class Store:
                         ):
                             continue
                         data = item.model_dump(mode="json", exclude={"media_key"})
-                        if not rights.preview_allowed:
+                        if rights.status == "link_only":
+                            data["rights"]["preview_allowed"] = False
+                        if not data["rights"]["preview_allowed"]:
                             data["thumbnail_url"] = None
                         if rights.status != "verified" or not (rights.download_allowed and rights.derivation_allowed and item.media_key):
                             for field in ("download_allowed", "derivation_allowed", "cloud_processing_allowed"):
                                 data["rights"][field] = False
-                        row = CandidateRow(id=new_id(), job_id=job.id, data=data, media_key=item.media_key)
+                        media_key = item.media_key if data["rights"]["derivation_allowed"] else None
+                        row = CandidateRow(id=new_id(), job_id=job.id, data=data, media_key=media_key)
                         session.add(row)
                         image_ids.append(row.id)
                     groups.append({**group.model_dump(exclude={"items"}), "image_ids": image_ids})

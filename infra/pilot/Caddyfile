@@ -1,0 +1,9 @@
+{$PILOT_DOMAIN} {
+    handle /v1/* {
+        request_body {
+            max_size 64KB
+        }
+        reverse_proxy api:8000
+    }
+    respond 404
+}

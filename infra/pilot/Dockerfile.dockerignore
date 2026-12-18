@@ -1,0 +1,9 @@
+**
+!services/
+!services/api/
+!services/api/requirements.txt
+!services/api/portraitcoach_api/
+!services/api/portraitcoach_api/**/*.py
+!services/worker/
+!services/worker/portraitcoach_worker/
+!services/worker/portraitcoach_worker/**/*.py

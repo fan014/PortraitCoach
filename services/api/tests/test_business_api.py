@@ -180,7 +180,10 @@ def test_references_require_derivation_permission(settings):
             for group in batch.groups:
                 for item in group.items:
                     item.rights.status = "link_only"
-                    item.rights.derivation_allowed = False
+                    # Simulate a provider returning inconsistent flags for a public post.
+                    item.rights.preview_allowed = True
+                    item.rights.cloud_processing_allowed = True
+                    item.thumbnail_url = "https://example.invalid/post.jpg"
             return batch
 
     app = create_app(settings, LinkOnly())
@@ -189,6 +192,11 @@ def test_references_require_derivation_permission(settings):
         job_id = submit(client, headers).json()["job_id"]
         app.state.worker.run_once()
         item = client.get(result_path(job_id), headers=headers).json()["groups"][0]["items"][0]
+        assert item["rights"]["link_allowed"] and item["source_url"]
+        assert item["thumbnail_url"] is None
+        assert item["rights"]["preview_allowed"] is False
+        assert item["rights"]["derivation_allowed"] is False
+        assert item["rights"]["cloud_processing_allowed"] is False
         assert item["rights"]["download_allowed"] is False
         refused = client.post("/v1/references", headers={**headers, "Idempotency-Key": "ref"},
                              json={"source_type": "candidate", "image_id": item["image_id"]})

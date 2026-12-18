@@ -29,10 +29,10 @@ fun CoachFlow(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("business-search", android.content.Context.MODE_PRIVATE) }
-    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "").orEmpty()) }
+    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", null) ?: BuildConfig.API_ORIGIN) }
     var pilot by remember { mutableStateOf("") }
     var settings by remember { mutableStateOf(false) }
-    var live by rememberSaveable { mutableStateOf(false) }
+    var live by rememberSaveable { mutableStateOf(true) }
     var remoteUri by rememberSaveable { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -124,8 +124,13 @@ fun CoachFlow(
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("下一站，想怎么拍？", style = MaterialTheme.typography.headlineMedium)
                     Text("写下每天的目的地与景点，再挑一个喜欢的构图。")
-                    DemoNotice(if (live) "真实业务模式 · 将行程发送到已配置服务" else "模拟模式 · 本地练习构图，按行程分段展示前 14 组")
-                    if (live) TextButton(onClick = { live = false; result = null }) { Text("切回模拟模式") }
+                    DemoNotice(if (live) {
+                        if (repo == null) "真实搜图 · 连接服务后自动按行程找图，也可直接用下方网页搜索。"
+                        else "真实搜图 · 行程将发给已配置服务，地点与拍摄偏好可用于公开网页检索。"
+                    } else "模拟模式 · 本地练习构图，按行程分段展示前 14 组")
+                    if (BuildConfig.DEBUG) TextButton(onClick = { live = !live; result = null }) {
+                        Text(if (live) "开发调试 · 使用模拟数据" else "返回真实搜图")
+                    }
                     OutlinedTextField(value = itinerary, onValueChange = { itinerary = it; validation = null },
                         label = { Text("旅行计划") }, placeholder = { Text("第一天：乌镇西栅，河边全身照\n第二天：东栅巷道，半身人像") },
                         modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 8,
@@ -139,7 +144,7 @@ fun CoachFlow(
                         }
                     }
                     var scenariosOpen by remember { mutableStateOf(false) }
-                    Box {
+                    if (!live) Box {
                         TextButton(onClick = { scenariosOpen = true }) { Text("模拟状态：${DemoScenario.valueOf(scenarioName).label} ▾") }
                         DropdownMenu(expanded = scenariosOpen, onDismissRequest = { scenariosOpen = false }) {
                             DemoScenario.entries.forEach { option ->
@@ -148,13 +153,18 @@ fun CoachFlow(
                         }
                     }
                     Button(onClick = {
+                        if (live && repo == null) {
+                            settings = true
+                            return@Button
+                        }
                         validation = itineraryError(itinerary)
                         if (validation == null) {
                             submittedText = itinerary.trim(); submittedStyle = style; submittedScenario = scenarioName
                             if (live) repo?.newSearch()
                             result = null; attempt++; route = "results"
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (live) "搜索参考图片" else "查找参考构图 · 模拟") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (!live) "查找参考构图 · 模拟" else if (repo == null) "连接真实搜图服务" else "搜索参考图片") }
+                    if (live) WebInspiration(style)
                     OutlinedButton(onClick = { startCamera(0) }, modifier = Modifier.fillMaxWidth()) { Text("直接拍摄 / 从相机导入样图") }
                     Spacer(Modifier.height(16.dp))
                 }
@@ -193,7 +203,7 @@ fun CoachFlow(
                                         else CandidateThumbnail(candidate, context, Modifier.width(84.dp).height(112.dp))
                                         Column(Modifier.weight(1f).padding(start = 16.dp)) {
                                             Text(candidate.title, style = MaterialTheme.typography.titleMedium)
-                                            Text(candidate.remote?.let { "来源：${it.provider}\n${if (it.location == "matched") "地点匹配" else "同类场景灵感"}\n${if(it.process) "允许本地轮廓" else "不允许处理"}" }
+                                            Text(candidate.remote?.let { "来源：${it.provider}\n${if (it.location == "matched") "地点匹配" else if (it.location == "unknown") "地点未核实" else "同类场景灵感"}\n${if(it.process) "允许本地轮廓" else "仅供浏览，不能生成轮廓"}" }
                                                 ?: "内置示意 · 本机练习，无外部图片", style = MaterialTheme.typography.bodySmall)
                                             candidate.remote?.let { remote ->
                                                 TextButton(enabled = remote.link, onClick = {
@@ -201,7 +211,7 @@ fun CoachFlow(
                                                         .onFailure { error = "来源链接暂不可打开" }
                                                 }) { Text("查看来源") }
                                             }
-                                            TextButton(enabled = !preparing && (candidate.remote?.process ?: true), onClick = {
+                                            if (candidate.remote?.process != false) TextButton(enabled = !preparing, onClick = {
                                                 if (candidate.remote == null) { template = candidate.templateIndex; selectedTitle = candidate.title; route = "review" }
                                                 else { preparationJob = scope.launch {
                                                     preparing = true; error = null

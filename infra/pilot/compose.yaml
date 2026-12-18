@@ -1,0 +1,37 @@
+name: portraitcoach-pilot
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/pilot/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORTRAITCOACH_PUBLIC_BASE_URL: https://${PILOT_DOMAIN:?set PILOT_DOMAIN}
+      PORTRAITCOACH_SIGNING_KEY: ${SIGNING_KEY:?set SIGNING_KEY}
+      PORTRAITCOACH_PILOT_KEYS: ${PILOT_KEYS:?set PILOT_KEYS}
+      PORTRAITCOACH_DATABASE_URL: sqlite:////data/pilot.sqlite3
+      PORTRAITCOACH_MEDIA_DIR: /data/media
+      PORTRAITCOACH_SEARCH_BACKEND: portraitcoach_worker.backend:create_backend
+      PORTRAITCOACH_INLINE_WORKER: "1"
+    volumes:
+      - state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json',timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PILOT_DOMAIN: ${PILOT_DOMAIN:?set PILOT_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certs:/data
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  state:
+  certs:

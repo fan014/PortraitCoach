@@ -39,6 +39,10 @@
 
 主目录：`D:\Projects\PortraitCoach`。`apps/android` 提供 Android 原型，`services/sketch-api` 提供 Seedream 手绘转换网关，`services/api` 提供可在本机联调的内测业务接口。
 
+## 0.17 内测
+
+默认进入真实搜图。自动检索目前由 Wikimedia Commons 提供。抖音、小红书、Instagram 和全网图片按钮会通过浏览器打开 Bing 检索，手动输入地点即可使用。三平台自动检索由 C 负责，见 [需求、接口与验收](docs/12-social-search.md)。A 的 [单机部署说明](infra/pilot/README.md) 包含 HTTPS 与默认服务地址配置。
+
 ## 联调真实行程搜索
 
 1. 按 [业务 API 说明](services/api/README.md) 安装依赖，在仓库根目录运行 `./scripts/start-search-api.ps1`。保留窗口，记下临时内测凭据。该脚本已加载 Wikimedia 搜索模块。

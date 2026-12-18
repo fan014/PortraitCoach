@@ -10,8 +10,11 @@ android {
         applicationId = "com.portraitcoach.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.16.0"
+        versionCode = 17
+        versionName = "0.17.0"
+        val origin = providers.gradleProperty("portraitCoachOrigin").orElse("http://127.0.0.1:8000").get()
+        require(origin == "http://127.0.0.1:8000" || Regex("https://[a-zA-Z0-9.-]+(:[0-9]+)?").matches(origin))
+        buildConfigField("String", "API_ORIGIN", "\"$origin\"")
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {

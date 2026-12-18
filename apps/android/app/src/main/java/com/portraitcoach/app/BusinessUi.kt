@@ -73,7 +73,7 @@ fun BusinessSettings(endpoint: String, onSave: (String, String) -> Unit, onClose
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest = onClose, title = { Text("业务搜索接口") }, text = {
         Column {
-            Text("填 A 提供的业务服务根地址与内测凭据。凭据仅保留当前页面内存，重建后需重填。")
+            Text("请输入服务地址与个人内测凭据。凭据仅保留当前页面内存，重建后需重填。")
             OutlinedTextField(address, { address = it }, label = { Text("https://服务域名") })
             OutlinedTextField(token, { token = it }, label = { Text("内测凭据") }, visualTransformation = PasswordVisualTransformation())
             Text("USB 调试：adb reverse tcp:8000 tcp:8000，然后填 http://127.0.0.1:8000")
@@ -87,4 +87,42 @@ fun BusinessSettings(endpoint: String, onSave: (String, String) -> Unit, onClose
             onSave(address.trim().trimEnd('/'), token.trim())
         } catch (e: Exception) { error = e.message ?: "配置不合法" }
     }) { Text("连接真实服务") } }, dismissButton = { TextButton(onClick = onClose) { Text("取消") } })
+}
+
+internal val webTargets = linkedMapOf(
+    "抖音" to "douyin.com", "小红书" to "xiaohongshu.com",
+    "Instagram" to "instagram.com", "全网图片" to ""
+)
+
+internal fun inspirationUrl(target: String, keyword: String, style: String): String {
+    require(keyword.isNotBlank())
+    val domain = webTargets.getValue(target)
+    val filter = if (domain.isBlank()) "" else "site:$domain "
+    val path = if (domain.isBlank()) "images/search" else "search"
+    val query = "$filter${keyword.trim()} $style 人像 拍照构图"
+    return "https://www.bing.com/$path?q=" + java.net.URLEncoder.encode(query, "UTF-8")
+}
+
+@Composable
+fun WebInspiration(style: String) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var keyword by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    Text("网页找灵感", style = MaterialTheme.typography.titleMedium)
+    Text("通过浏览器搜索公开页面。只发送下方关键词和风格，部分帖子需登录原平台。", style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(value = keyword, onValueChange = { keyword = it.take(80) },
+        label = { Text("地点或场景，如乌镇西栅河边") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    webTargets.keys.chunked(2).forEach { row ->
+        Row(Modifier.fillMaxWidth()) {
+            row.forEach { target ->
+                OutlinedButton(enabled = keyword.isNotBlank(), modifier = Modifier.weight(1f), onClick = {
+                    val url = inspirationUrl(target, keyword, style)
+                    error = runCatching {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                    }.isFailure
+                }) { Text(target) }
+            }
+        }
+    }
+    if (error) Text("未能打开浏览器，请检查默认浏览器设置。")
 }
