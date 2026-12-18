@@ -66,7 +66,13 @@ interface SearchCheckpoint {
 }
 class BusinessApiError(val status: Int, val code: String, message: String) : Exception(message)
 
-class BusinessSearchRepository(val endpoint: String, private val pilotToken: String,
+internal fun installationSecret(saved: String?, persist: (String) -> Unit): String {
+    if (saved != null && Regex("guest_[0-9a-f]{64}").matches(saved)) return saved
+    val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+    return ("guest_" + bytes.joinToString("") { "%02x".format(it) }).also(persist)
+}
+
+class BusinessSearchRepository(val endpoint: String, private val installationKey: String,
     private val checkpoint: SearchCheckpoint, private val transport: BusinessTransport = BusinessHttpTransport(),
     private val pause: suspend (Long) -> Unit = { delay(it) }) : TravelSearchRepository {
     private var accessToken: String? = null
@@ -78,8 +84,8 @@ class BusinessSearchRepository(val endpoint: String, private val pilotToken: Str
     }
     private suspend fun session(): String {
         accessToken?.let { return it }
-        require(pilotToken.isNotBlank() && !pilotToken.contains('\n') && !pilotToken.contains('\r')) { "请填写内测凭据" }
-        val response = transport.request("POST", path("/v1/sessions"), pilotToken, null, null)
+        require(installationKey.isNotBlank() && !installationKey.contains('\n') && !installationKey.contains('\r')) { "无法初始化会话" }
+        val response = transport.request("POST", path("/v1/sessions"), installationKey, null, null)
         checkResponse(response)
         return JSONObject(response.body).getString("access_token").also { accessToken = it }
     }
@@ -88,7 +94,7 @@ class BusinessSearchRepository(val endpoint: String, private val pilotToken: Str
             val data = runCatching { JSONObject(response.body) }.getOrNull()
             val code = data?.optString("code").orEmpty()
             val message = when(response.status) {
-                401 -> "会话或凭据已失效，请检查配置后重试"
+                401 -> "会话已过期，请重试"
                 403 -> "图片或来源不允许此操作，请重选或本地导入"
                 410 -> "图片或搜索结果已过期/撤销，请返回重新搜索"
                 429 -> "服务限流，请在 ${response.retrySeconds ?: 4} 秒后重试"

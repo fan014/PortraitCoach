@@ -6,6 +6,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BusinessSearchTest {
+    @Test fun independentInstallationsAndStableRestart() {
+        var stored: String? = null
+        val first = installationSecret(null) { stored = it }
+        assertTrue(first.matches(Regex("guest_[0-9a-f]{64}")))
+        assertEquals(first, installationSecret(stored) { fail("unexpected rotation") })
+        assertNotEquals(first, installationSecret(null) {})
+        assertNotEquals(first, installationSecret("bad") {})
+    }
+
     class Memory : SearchCheckpoint {
         val values = mutableMapOf<String, String>()
         override fun get(name: String) = values[name]

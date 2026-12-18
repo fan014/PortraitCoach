@@ -20,6 +20,7 @@ class Settings:
     result_ttl: int = 24 * 3600
     lease_seconds: int = 120
     job_limit_per_hour: int = 30
+    guest_sessions: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -57,4 +58,5 @@ class Settings:
             backend_spec=backend_spec,
             demo=demo,
             inline_worker=os.environ.get("PORTRAITCOACH_INLINE_WORKER", "1") == "1",
+            guest_sessions=os.environ.get("PORTRAITCOACH_GUEST_SESSIONS") == "1",
         )

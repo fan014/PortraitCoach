@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import re
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -103,7 +104,7 @@ def create_app(settings: Settings | None = None, backend: SearchBackend | None =
 
     def owner(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(session_bearer)]) -> str:
         if not credentials or len(credentials.credentials) > 256:
-            raise ApiError(401, "INVALID_TOKEN", "需要有效的内测会话。")
+            raise ApiError(401, "INVALID_TOKEN", "需要有效的会话。")
         return store.authenticate(credentials.credentials, now_epoch())
 
     def job_headers(response: Response, accepted: JobAccepted):
@@ -133,7 +134,11 @@ def create_app(settings: Settings | None = None, backend: SearchBackend | None =
             for subject, key in settings.pilot_keys.items():
                 if hmac.compare_digest(supplied, digest(key)):
                     return store.issue_session(subject, key, now_epoch())
-        raise ApiError(401, "INVALID_TOKEN", "内测凭据无效。")
+            if settings.guest_sessions and re.fullmatch(r"guest_[0-9a-f]{64}", credentials.credentials):
+                # The colon keeps guest subjects outside the configured pilot namespace.
+                subject = "g:" + supplied[:60]
+                return store.issue_session(subject, store.guest_key(subject), now_epoch())
+        raise ApiError(401, "INVALID_TOKEN", "无法创建会话。")
 
     @app.get("/v1/providers/capabilities", response_model=ProviderList, operation_id="getProviderCapabilities")
     def provider_capabilities(_subject: Annotated[str, Depends(owner)]):

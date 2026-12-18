@@ -27,6 +27,7 @@ if ($env:PYTHONPATH) { $pythonPathParts += $env:PYTHONPATH }
 
 $settings = @{
     PORTRAITCOACH_DEMO = '0'
+    PORTRAITCOACH_GUEST_SESSIONS = '1'
     PORTRAITCOACH_PILOT_KEYS = (@{ pilot = $pilotKey } | ConvertTo-Json -Compress)
     PORTRAITCOACH_SIGNING_KEY = (New-RandomSecret)
     PORTRAITCOACH_PUBLIC_BASE_URL = "http://127.0.0.1:$Port"

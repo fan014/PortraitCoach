@@ -39,15 +39,17 @@
 
 主目录：`D:\Projects\PortraitCoach`。`apps/android` 提供 Android 原型，`services/sketch-api` 提供 Seedream 手绘转换网关，`services/api` 提供可在本机联调的内测业务接口。
 
-## 0.17 内测
+## 0.18 免登录内测
 
-默认进入真实搜图。自动检索目前由 Wikimedia Commons 提供。抖音、小红书、Instagram 和全网图片按钮会通过浏览器打开 Bing 检索，手动输入地点即可使用。三平台自动检索由 C 负责，见 [需求、接口与验收](docs/12-social-search.md)。A 的 [单机部署说明](infra/pilot/README.md) 包含 HTTPS 与默认服务地址配置。
+安装后直接输入行程，点击“搜索参考图片”。默认连接 https://60.205.244.91，首次搜索自动换取短期会话，无需电脑或个人内测凭据。本地导图和拍摄不依赖网络。卸载或清除应用数据后会生成新的匿名身份，之前的搜索任务无法恢复。
 
-## 联调真实行程搜索
+自动检索使用 Wikimedia Commons，服务端访问图源超时时可用“网页找灵感”手动搜索，或使用自有样图。社交平台自动检索的分工见 [需求与验收](docs/12-social-search.md)。
 
-1. 按 [业务 API 说明](services/api/README.md) 安装依赖，在仓库根目录运行 `./scripts/start-search-api.ps1`。保留窗口，记下临时内测凭据。该脚本已加载 Wikimedia 搜索模块。
-2. 运行 `./scripts/android.ps1`，在 USB 调试设备安装 `apps/android/app/build/outputs/apk/debug/app-debug.apk`。用 Android SDK 的 adb 执行 `adb reverse tcp:8000 tcp:8000`。
-3. 在应用顶部的“接口”填写 `http://127.0.0.1:8000` 和本次凭据，切换至真实模式。输入“杭州两日。第一天西湖断桥拍全身，第二天灵隐寺拍半身。”，选择允许下载和衍生的图片，确认轮廓后拍照，最后在相册检查成片。
+### 开发联调
+
+1. 运行 `./scripts/android.ps1` 构建公网调试包，输出在 `apps/android/app/build/outputs/apk/debug/app-debug.apk`。
+2. 如需本机联调，先按 [业务 API 说明](services/api/README.md) 安装依赖，运行 `./scripts/start-search-api.ps1`。在另一个窗口运行 `./scripts/android.ps1 -Tasks @('-PportraitCoachOrigin=http://127.0.0.1:8000','assembleDebug')` 并执行 `adb reverse tcp:8000 tcp:8000`。
+3. 服务器需设置 `PORTRAITCOACH_GUEST_SESSIONS=1`。此开关允许任何联网客户端申请匿名会话，保留旧版内测账号。每个安装独立保存随机密钥，服务端按身份隔离任务，访客提交时全局待执行及运行中的搜索合计达到 8 个即返回 429。公网部署同时在 Nginx 限制会话创建频率。
 
 ### 2026-12-18 联调记录
 

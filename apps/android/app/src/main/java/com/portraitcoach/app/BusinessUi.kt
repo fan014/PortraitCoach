@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import java.io.File
 import java.net.HttpURLConnection
 import kotlinx.coroutines.*
@@ -64,29 +63,6 @@ fun CandidateThumbnail(candidate: TravelCandidate, context: Context, modifier: M
                 Text(if (failed) "图片失败\n点按重试" else if (candidate.remote?.preview == true) "加载图片" else "仅来源信息")
             }
     }
-}
-
-@Composable
-fun BusinessSettings(endpoint: String, onSave: (String, String) -> Unit, onClose: () -> Unit) {
-    var address by remember { mutableStateOf(endpoint) }
-    var token by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(onDismissRequest = onClose, title = { Text("业务搜索接口") }, text = {
-        Column {
-            Text("请输入服务地址与个人内测凭据。凭据仅保留当前页面内存，重建后需重填。")
-            OutlinedTextField(address, { address = it }, label = { Text("https://服务域名") })
-            OutlinedTextField(token, { token = it }, label = { Text("内测凭据") }, visualTransformation = PasswordVisualTransformation())
-            Text("USB 调试：adb reverse tcp:8000 tcp:8000，然后填 http://127.0.0.1:8000")
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-    }, confirmButton = { TextButton(onClick = {
-        try {
-            val uri = safeServiceUrl(address)
-            require(uri.path in listOf("", "/") && uri.query == null) { "请填写服务根地址，不含 /v1 路径" }
-            require(token.isNotBlank() && !token.contains('\n') && !token.contains('\r')) { "内测凭据不能为空或包含换行" }
-            onSave(address.trim().trimEnd('/'), token.trim())
-        } catch (e: Exception) { error = e.message ?: "配置不合法" }
-    }) { Text("连接真实服务") } }, dismissButton = { TextButton(onClick = onClose) { Text("取消") } })
 }
 
 internal val webTargets = linkedMapOf(

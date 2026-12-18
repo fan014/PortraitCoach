@@ -29,22 +29,25 @@ fun CoachFlow(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("business-search", android.content.Context.MODE_PRIVATE) }
-    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", null) ?: BuildConfig.API_ORIGIN) }
-    var pilot by remember { mutableStateOf("") }
-    var settings by remember { mutableStateOf(false) }
     var live by rememberSaveable { mutableStateOf(true) }
     var remoteUri by rememberSaveable { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var preparationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val repo = remember(endpoint, pilot) {
-        if (pilot.isBlank()) null else {
-            val identity = java.security.MessageDigest.getInstance("SHA-256").digest((endpoint + "\u0000" + pilot).toByteArray()).joinToString("") { "%02x".format(it) }
-            BusinessSearchRepository(endpoint, pilot, object : SearchCheckpoint {
-                override fun get(name: String) = prefs.getString("$identity:$name", null)
-                override fun put(name: String, value: String?) { prefs.edit().putString("$identity:$name", value).commit() }
-            })
+    val repo = remember(prefs) {
+        val endpoint = BuildConfig.API_ORIGIN
+        val key = "guest:$endpoint"
+        val secret = installationSecret(prefs.getString(key, null)) {
+            prefs.edit().putString(key, it).apply()
         }
+        val identity = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(secret.toByteArray()).joinToString("") { "%02x".format(it) }
+        BusinessSearchRepository(endpoint, secret, object : SearchCheckpoint {
+            override fun get(name: String) = prefs.getString("$identity:$name", null)
+            override fun put(name: String, value: String?) {
+                prefs.edit().putString("$identity:$name", value).apply()
+            }
+        })
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -86,12 +89,11 @@ fun CoachFlow(
     }
     BackHandler(route != "plan") { back() }
     // Cancellation on navigation prevents a late result replacing the current screen.
-    // Restoring results replays only the local demo; a live adapter must persist its job ID.
     LaunchedEffect(route, attempt, foreground, repo, live) {
         if (route == "results" && foreground && result == null) {
             loading = true; error = null; result = null
             try {
-                val provider = if (live) repo ?: error("请重新填写内测凭据后续查原任务")
+                val provider = if (live) repo
                     else repositoryFactory(DemoScenario.valueOf(submittedScenario))
                 result = provider
                     .search(TravelSearchRequest(submittedText, submittedStyle))
@@ -113,7 +115,6 @@ fun CoachFlow(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (route != "plan") TextButton(onClick = { back() }) { Text("返回") }
                 Text("拍照搭子", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = { settings = true }) { Text("接口") }
                 TextButton(onClick = { openGallery() }) { Text("我的相册") }
             }
             Text("旅行计划  →  选参考  →  对照拍摄", style = MaterialTheme.typography.labelMedium,
@@ -125,8 +126,7 @@ fun CoachFlow(
                     Text("下一站，想怎么拍？", style = MaterialTheme.typography.headlineMedium)
                     Text("写下每天的目的地与景点，再挑一个喜欢的构图。")
                     DemoNotice(if (live) {
-                        if (repo == null) "真实搜图 · 连接服务后自动按行程找图，也可直接用下方网页搜索。"
-                        else "真实搜图 · 行程将发给已配置服务，地点与拍摄偏好可用于公开网页检索。"
+                        "真实搜图 · 行程将发给已配置服务，地点与拍摄偏好可用于公开网页检索。"
                     } else "模拟模式 · 本地练习构图，按行程分段展示前 14 组")
                     if (BuildConfig.DEBUG) TextButton(onClick = { live = !live; result = null }) {
                         Text(if (live) "开发调试 · 使用模拟数据" else "返回真实搜图")
@@ -153,17 +153,13 @@ fun CoachFlow(
                         }
                     }
                     Button(onClick = {
-                        if (live && repo == null) {
-                            settings = true
-                            return@Button
-                        }
                         validation = itineraryError(itinerary)
                         if (validation == null) {
                             submittedText = itinerary.trim(); submittedStyle = style; submittedScenario = scenarioName
-                            if (live) repo?.newSearch()
+                            if (live) repo.newSearch()
                             result = null; attempt++; route = "results"
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (!live) "查找参考构图 · 模拟" else if (repo == null) "连接真实搜图服务" else "搜索参考图片") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (!live) "查找参考构图 · 模拟" else "搜索参考图片") }
                     if (live) WebInspiration(style)
                     OutlinedButton(onClick = { startCamera(0) }, modifier = Modifier.fillMaxWidth()) { Text("直接拍摄 / 从相机导入样图") }
                     Spacer(Modifier.height(16.dp))
@@ -177,7 +173,7 @@ fun CoachFlow(
                             TextButton(onClick = { route = "plan" }) { Text("取消，修改行程") }
                             if (live) TextButton(onClick = {
                                 scope.launch {
-                                    try { repo?.cancel(); route = "plan" }
+                                    try { repo.cancel(); route = "plan" }
                                     catch (e: CancellationException) { throw e }
                                     catch (e: Exception) { error = e.message }
                                 }
@@ -216,7 +212,7 @@ fun CoachFlow(
                                                 else { preparationJob = scope.launch {
                                                     preparing = true; error = null
                                                     try {
-                                                        val media = repo?.reference(candidate) ?: error("请配置业务凭据")
+                                                        val media = repo.reference(candidate)
                                                         val file = downloadReference(context, media)
                                                         startCamera(0); remoteUri = android.net.Uri.fromFile(file).toString()
                                                     } catch (e: CancellationException) { throw e }
@@ -244,10 +240,7 @@ fun CoachFlow(
             }
         }
     }
-    if (settings) BusinessSettings(endpoint, onSave = { address, token ->
-        endpoint = address; pilot = token; prefs.edit().putString("endpoint", address).apply()
-        live = true; result = null; settings = false; attempt++
-    }, onClose = { settings = false })
+
 }
 
 @Composable

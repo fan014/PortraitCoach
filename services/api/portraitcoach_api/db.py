@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import time
 from contextlib import contextmanager
@@ -147,6 +148,9 @@ class Store:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             yield session
 
+    def guest_key(self, owner: str) -> str:
+        return hmac.digest(self.settings.signing_key, owner.encode(), "sha256").hex()
+
     def issue_session(self, owner: str, pilot_key: str, now: int) -> PilotSession:
         token = token_urlsafe(32)
         row = SessionRow(
@@ -168,8 +172,10 @@ class Store:
         if row is None:
             raise ApiError(401, "INVALID_TOKEN", "业务会话无效。")
         current_key = self.settings.pilot_keys.get(row.owner)
+        if row.owner.startswith("g:") and self.settings.guest_sessions:
+            current_key = self.guest_key(row.owner)
         if row.expires_at <= now or current_key is None or digest(current_key) != row.pilot_key_hash:
-            raise ApiError(401, "SESSION_EXPIRED", "业务会话已失效，请重新登录内测会话。")
+            raise ApiError(401, "SESSION_EXPIRED", "会话已失效，请重试。")
         return row.owner
 
     def _reserve(self, session, owner, scope, key, body, now):
@@ -217,6 +223,13 @@ class Store:
             ))
             if recent >= self.settings.job_limit_per_hour:
                 raise ApiError(429, "RATE_LIMITED", "行程搜索提交过于频繁。", retry_after=3600)
+            if owner.startswith("g:"):
+                # Reinstalling can create a new guest. Bound total work on the single worker.
+                pending = session.scalar(select(func.count()).select_from(JobRow).where(
+                    JobRow.kind == "search", JobRow.status.in_(["queued", "running"]),
+                ))
+                if pending >= 8:
+                    raise ApiError(429, "RATE_LIMITED", "搜索队列已满，请稍后重试。", retry_after=30)
             job = self._new_job(job_id, owner, "search", body, req_id, now)
             session.add(job)
             return self._accepted(job)

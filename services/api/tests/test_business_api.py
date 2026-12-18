@@ -241,3 +241,33 @@ def test_missing_source_file_is_not_offered_for_line_extraction(api, settings):
     item = client.get(result_path(job_id), headers=headers).json()["groups"][0]["items"][0]
     assert not item["rights"]["download_allowed"]
     assert not item["rights"]["derivation_allowed"]
+
+
+def test_guest_sessions_are_opt_in_stable_and_isolated(settings):
+    first, second = "guest_" + "a" * 64, "guest_" + "b" * 64
+    enabled = replace(settings, guest_sessions=True)
+    with TestClient(create_app(enabled)) as client:
+        for key in ("guest_", first[:-1], first + "1", "guest_" + "z" * 64):
+            assert client.post("/v1/sessions", headers={"Authorization": f"Bearer {key}"}).status_code == 401
+        auth = pilot_login(client, first)
+        accepted = submit(client, auth).json()
+        path = accepted["status_url"]
+        assert client.get(path, headers=pilot_login(client, second)).status_code == 404
+        assert client.get(path, headers=pilot_login(client)).status_code == 404
+    with TestClient(create_app(enabled)) as client:
+        assert submit(client, pilot_login(client, first)).json() == accepted
+        assert client.get(path, headers=auth).status_code == 200
+    with TestClient(create_app(settings)) as client:
+        assert client.get(path, headers=auth).status_code == 401
+        assert client.post("/v1/sessions", headers={"Authorization": f"Bearer {first}"}).status_code == 401
+
+
+def test_guest_queue_limit_preserves_replay_and_recovers(settings):
+    with TestClient(create_app(replace(settings, guest_sessions=True))) as client:
+        auth = pilot_login(client, "guest_" + "c" * 64)
+        other = pilot_login(client, "guest_" + "d" * 64)
+        jobs = [submit(client, auth, key=f"task-{i}").json() for i in range(8)]
+        assert submit(client, other).status_code == 429
+        assert submit(client, auth, key="task-0").json() == jobs[0]
+        assert client.delete(jobs[0]["status_url"], headers=auth).status_code == 200
+        assert submit(client, other).status_code == 202

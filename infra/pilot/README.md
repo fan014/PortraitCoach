@@ -27,5 +27,5 @@ docker compose ps
 ```
 
 4. 从外网检查 HTTPS 的 /v1/providers/capabilities，未带凭据应返回 401。通过 App 登录后用两份行程验证候选、签名媒体下载和跨账号隔离。服务端日志不记录凭据、签名地址或原始行程。C 新增来源时按其适配器配置注入密钥，分别实测可用性。
-5. 打包时向 Gradle 传入 `-PportraitCoachOrigin=https://你的域名`。App 默认真实模式，仍需个人内测凭据。不要将密钥编译到 APK。没有公网环境时默认回环地址适用于 USB 转发。
+5. 打包时向 Gradle 传入 `-PportraitCoachOrigin=https://你的域名`。0.18 客户端使用自动会话。联调前在 .env 设置 PORTRAITCOACH_GUEST_SESSIONS=1 并为会话接口配置入口限流，默认关闭匿名访问。不要将密钥编译到 APK。没有公网环境时默认回环地址适用于 USB 转发。
 6. 停止使用 `docker compose stop`，保留数据卷。更新前停写并备份 state 卷和 .env。留意磁盘中的媒体文件，业务结果过期不等于磁盘文件同步回收。

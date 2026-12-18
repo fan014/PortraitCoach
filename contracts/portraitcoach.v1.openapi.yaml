@@ -16,8 +16,8 @@ paths:
   /v1/sessions:
     post:
       operationId: issueSession
-      summary: 使用预发测试凭据创建受限会话
-      description: 无请求体。返回会话令牌，允许访问自己的任务和参考图。离线本地拍摄无需会话。
+      summary: 为匿名安装或既有内测账号创建受限会话
+      description: 无请求体。启用匿名模式后，客户端自动生成并保存 guest_ 加 64 位小写十六进制随机值作为 Bearer，换取短期会话。旧版内测凭据仍可使用。离线拍摄无需会话。
       x-status: implemented
       security: [{ PilotBearer: [] }]
       responses:
@@ -394,7 +394,7 @@ paths:
 components:
   securitySchemes:
     SessionBearer: { type: http, scheme: bearer, description: 受限内测会话令牌。账号删除状态令牌仅可读取对应清理任务 }
-    PilotBearer: { type: http, scheme: bearer, description: 预发环境为单个测试者发放的可撤销凭据，不内置于 APK }
+    PilotBearer: { type: http, scheme: bearer, description: 匿名安装随机密钥或旧版个人内测凭据 }
     SketchBearer: { type: http, scheme: bearer, description: 开发网关 SKETCH_APP_TOKEN，由测试方配置 }
   parameters:
     IdempotencyKey:
