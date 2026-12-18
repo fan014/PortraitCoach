@@ -1,10 +1,11 @@
-# PortraitCoach C · 行程找图 Worker（第一、二周 + 高德备用源）
+# PortraitCoach C · 行程找图 Worker（第一、二周 + 高德/Pexels 备用源）
 
 本目录实现 C 角色的行程找图链路：
 
 - 中文多日行程 → 按天/景点/场景分组 → 人像优先的查询词；
 - 首个真实来源适配器：**Wikimedia Commons**；
 - 高德 POI 2.0 官方接口备用源（国内可达，只返回景点/场景照片链接）；
+- Pexels 官方 API 人像备用源（国际源，需 API Key，可通过派生权限交给拍摄模块）；
 - 逐图许可分类、来源/作者/许可链接记录；
 - 去重、地点/人像证据排序，以及按标题/描述/分类的人像线索过滤；
 - 只有允许下载且允许衍生的图片才会下载、校验并原子写入共享媒体目录；
@@ -32,9 +33,12 @@ portraitcoach_worker/
   sources/amap.py     高德 POI 2.0 官方接口与照片解析
   amap_backend.py     高德专属 SearchBackend（link/preview-only）
   amap_probe.py       高德照片探测 CLI
+  sources/pexels.py   Pexels 官方 API、媒体下载
+  pexels_backend.py   Pexels 人像 SearchBackend
+  pexels_probe.py     Pexels 探测/本地验证 CLI
   backend.py          Commons 的 A 接口实现与 create_backend 工厂
   __main__.py         Commons/行程 CLI
-tests/                71 个离线单元测试
+tests/                81 个离线单元测试
 ```
 
 ## 运行前
@@ -94,11 +98,29 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-amap-api.ps1
 不能创建 reference，不能直接交给 B 生成轮廓。没有 Key 时来源状态为 `disabled`，不会伪造
 照片。详见 `docs/12-c-amap-poi-source.md`。
 
+### Pexels 人像备用源（国际源，需 API Key）
+
+Pexels 是国际图库；**不是国内源，不保证中国大陆网络稳定可用**。当前开发网络实测
+`api.pexels.com`（无 Key 返回 401）和 `images.pexels.com`（示例图片 200）可达，
+但 `www.pexels.com` 页面返回 403；组员启用前需自行验证 API、CDN 和 Key 申请入口。
+
+```powershell
+$env:PORTRAITCOACH_PEXELS_KEY = "你的 Pexels API Key"
+python -m portraitcoach_worker.pexels_probe "Wuzhen people" --max-photos 3
+
+# 用 Pexels 后端启动业务 API
+powershell -ExecutionPolicy Bypass -File .\scripts\start-pexels-api.ps1
+```
+
+Pexels 照片按来源许可映射为 `PEXELS`，可以下载和衍生（用于本地轮廓），云端处理仍关闭；
+Pexels 没有结构化地点字段，地点证据多会标为 `similar_scene`。如果网络不可达，不要把它
+当作 Commons 替代，改用本地导入或高德场景图。详见 `docs/13-c-pexels-source.md`。
+
 ## 配置
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `PORTRAITCOACH_SEARCH_BACKEND` | 空（API 必须设置） | Commons：`portraitcoach_worker.backend:create_backend`；高德：`portraitcoach_worker.amap_backend:create_backend` |
+| `PORTRAITCOACH_SEARCH_BACKEND` | 空（API 必须设置） | Commons：`portraitcoach_worker.backend:create_backend`；高德：`portraitcoach_worker.amap_backend:create_backend`；Pexels：`portraitcoach_worker.pexels_backend:create_backend` |
 | `PORTRAITCOACH_DEMO` | `0`（真实搜索） | 真实搜索时不能为 `1` |
 | `PORTRAITCOACH_SOURCE_WIKIMEDIA` | `1` | 首个来源总开关 |
 | `PORTRAITCOACH_FETCH_MEDIA` | `1` | 是否把允许衍生的图下载到共享媒体目录 |
@@ -112,6 +134,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-amap-api.ps1
 | `PORTRAITCOACH_AMAP_MAX_PHOTOS` | `3` | 高德每个分组最多照片数 |
 | `PORTRAITCOACH_AMAP_MAX_GROUPS` | `8` | 高德最多处理的分组数 |
 | `PORTRAITCOACH_AMAP_REQUEST_INTERVAL` | `0.2` | 两次高德请求最小间隔秒数 |
+| `PORTRAITCOACH_PEXELS_KEY` | 空 | Pexels API Key；缺失则 Pexels 来源 disabled |
+| `PEXELS_API_KEY` | 空 | Pexels Key 的备用变量名 |
+| `PORTRAITCOACH_SOURCE_PEXELS` | `1` | Pexels 来源总开关 |
+| `PORTRAITCOACH_PEXELS_MAX_QUERIES` | `2` | 每个分组每轮最多查询数 |
+| `PORTRAITCOACH_PEXELS_MAX_GROUPS` | `8` | Pexels 最大分组数 |
+| `PORTRAITCOACH_PEXELS_MAX_ITEMS` | `6` | 每个分组最多候选数 |
+| `PORTRAITCOACH_PEXELS_MAX_MEDIA` | `4` | 每个分组最多下载媒体数 |
+| `PORTRAITCOACH_PEXELS_REQUEST_INTERVAL` | `0.5` | 两次 Pexels 请求最小间隔秒数 |
 
 业务 API 的其余变量见 `services/api/README.md`。`start-search-api.ps1` 已经把
 `PYTHONPATH`、Commons 来源工厂和真实模式配置好；高德使用 `start-amap-api.ps1`。
@@ -128,16 +158,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-amap-api.ps1
 
 `verified` 的含义是“按来源元数据核对”，不是法律审查。人物肖像权、商标权等仍可能
 独立存在。高德 POI 照片一律是 `link_only`，可预览/跳转，不下载、不衍生、不创建轮廓
-reference；其再使用条款需要另行确认。
+reference；其再使用条款需要另行确认。Pexels 照片按来源许可映射为 `verified/PEXELS`，
+允许下载和衍生，但云端处理关闭，且正式使用前仍需复核其 API/许可条款。
 
 ## 当前完成 / 下一步
 
 已完成：规则解析、C1 分组和查询词、Commons 首源（REST 搜索 + imageinfo）、权限映射、
 去重、实际证据排序、人像线索过滤、明显无关/安全和地理同名词防护、媒体校验/落盘、
-SearchBackend 工厂、高德 POI 备用源适配器、71 项离线单元测试；两套验收行程已在真实
-Commons 返回候选，完整 API 下也走过“任务 → 结果 → reference → 可读媒体”。第二周
-真实运行中，乌镇两日返回 2+1 条、杭州两日返回 4+4 条（地点证据和人像线索优先，数量
-比第一周少）。高德适配器尚未用有效 Key 做真实照片验证。
+SearchBackend 工厂、高德 POI 备用源适配器、Pexels 人像备用源适配器、81 项离线单元测试；
+两套验收行程已在真实 Commons 返回候选，完整 API 下也走过“任务 → 结果 → reference →
+可读媒体”。第二周真实运行中，乌镇两日返回 2+1 条、杭州两日返回 4+4 条（地点证据和
+人像线索优先，数量比第一周少）。高德和 Pexels 适配器尚未用有效 Key 做真实照片验证。
 
 下一步：更可靠的眼/脸/主体检测和质量判定（当前只是可解释的文本线索，不是图像级
 人物分割）、更完整排序、跨任务去重与撤销重验、第二个来源/通用索引，以及东栅这类
