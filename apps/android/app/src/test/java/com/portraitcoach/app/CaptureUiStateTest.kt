@@ -20,6 +20,15 @@ class CaptureUiStateTest {
         .reduce(CaptureEvent.PreviewAttached(1260, 2750))
         .reduce(CaptureEvent.CameraOpened)
 
+    @Test fun lateTickAfterCancellationCannotSave() {
+        val armed = ready().reduce(CaptureEvent.TimerChanged(true)).reduce(CaptureEvent.ShutterPressed)
+        for (event in listOf(CaptureEvent.ShutterPressed, CaptureEvent.Paused, CaptureEvent.Detached)) {
+            val stopped = armed.reduce(event)
+            assertEquals(stopped, stopped.reduce(CaptureEvent.CountdownTick))
+            assertFalse(stopped.saving)
+        }
+    }
+
     @Test fun initialShutterIsDisabledUntilCameraOpens() {
         val state = CaptureUiState()
         assertFalse(state.shutterEnabled)

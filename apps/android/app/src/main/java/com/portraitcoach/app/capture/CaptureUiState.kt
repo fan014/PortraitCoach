@@ -92,7 +92,8 @@ fun CaptureUiState.reduce(event: CaptureEvent): CaptureUiState = when (event) {
         else -> copy(saving = true, error = null, savedUri = null)
     }
     CaptureEvent.CountdownTick -> when {
-        countdown <= 1 -> copy(countdown = 0, saving = true)
+        countdown <= 0 -> this
+        countdown == 1 -> copy(countdown = 0, saving = true)
         else -> copy(countdown = countdown - 1)
     }
     CaptureEvent.CountdownCancelled -> if (countdown == 0) this else copy(countdown = 0)

@@ -39,9 +39,23 @@
 
 主目录：`D:\Projects\PortraitCoach`。`apps/android` 提供 Android 原型，`services/sketch-api` 提供 Seedream 手绘转换网关，`services/api` 提供可在本机联调的内测业务接口。
 
-从阅读产品需求和乌镇案例开始，再依据研发计划开展相机与剪影技术验证。
+## 联调真实行程搜索
+
+1. 按 [业务 API 说明](services/api/README.md) 安装依赖，在仓库根目录运行 `./scripts/start-search-api.ps1`。保留窗口，记下临时内测凭据。该脚本已加载 Wikimedia 搜索模块。
+2. 运行 `./scripts/android.ps1`，在 USB 调试设备安装 `apps/android/app/build/outputs/apk/debug/app-debug.apk`。用 Android SDK 的 adb 执行 `adb reverse tcp:8000 tcp:8000`。
+3. 在应用顶部的“接口”填写 `http://127.0.0.1:8000` 和本次凭据，切换至真实模式。输入“杭州两日。第一天西湖断桥拍全身，第二天灵隐寺拍半身。”，选择允许下载和衍生的图片，确认轮廓后拍照，最后在相册检查成片。
+
+### 2026-12-18 联调记录
+
+Android 调试包构建成功，112 项 JVM 测试通过。Lint 无错误，提示检查搜索断点的同步写入。业务 API 与搜索模块通过 69 项离线测试，手绘网关通过 12 项测试。
+
+另用 FastAPI TestClient、SQLite 和真实 Wikimedia 图源验证了会话、提交、任务执行、分组结果、创建参考、刷新引用及签名下载。乌镇两日返回 2 组 3 张，杭州两日返回 2 组 8 张，各成功下载一张参考图。候选数量会随图源变化。此次未连接手机，真机取图、轮廓叠加、拍照和相册回看仍待验证。
+
+要单独复测联网链路，在 PowerShell 设置 `$env:PC_LIVE_TEST='1'` 后运行 `python -m pytest -q -s services/worker/tests/test_live_reference.py`。默认跳过联网用例。
 
 ## 开发与工作记录
+
+- [C 的行程搜索与图源](docs/10-c-week1-search.md) 和 [人像相关性筛选](docs/11-c-week2-relevance.md)
 
 - [D 第二周业务接口接入与进度检查](docs/11-android-week2-integration.md)
 

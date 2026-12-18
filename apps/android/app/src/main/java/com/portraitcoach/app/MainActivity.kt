@@ -1,5 +1,8 @@
 package com.portraitcoach.app
 
+import com.portraitcoach.app.capture.CaptureEvent
+import com.portraitcoach.app.capture.CaptureUiState
+import com.portraitcoach.app.capture.reduce
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
@@ -98,11 +101,12 @@ class MainActivity : ComponentActivity() {
             while (true) { frameClock = SystemClock.elapsedRealtime(); displayPose = displayFilter.sample(frameClock); delay(50) }
         }
         LaunchedEffect(focusRequest) { delay(1500); focusPoint = null }
-        var countdown by remember { mutableIntStateOf(0) }
         var timerEnabled by rememberSaveable { mutableStateOf(false) }
 
 
-        var saving by remember { mutableStateOf(false) }
+        var shutter by remember { mutableStateOf(CaptureUiState(countdownEnabled = timerEnabled)) }
+        val saving = shutter.saving
+        val countdown = shutter.countdown
         var retry by remember { mutableIntStateOf(0) }
         var automatic by rememberSaveable { mutableStateOf(true) }
         var observation by remember { mutableStateOf<PoseObservation?>(null) }
@@ -173,7 +177,7 @@ class MainActivity : ComponentActivity() {
 
         DisposableEffect(Unit) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_PAUSE) countdown = 0
+                if (event == Lifecycle.Event.ON_PAUSE) shutter = shutter.reduce(CaptureEvent.Paused)
                 if (event == Lifecycle.Event.ON_RESUME) {
                     permitted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 }
@@ -234,9 +238,10 @@ class MainActivity : ComponentActivity() {
                             boundPreview = preview
                             boundCapture = photo
                             capture = photo
+                            shutter = shutter.reduce(CaptureEvent.CameraOpened)
                             message = "点按画面对焦 · 原图不含辅助框"
                         } catch (error: Exception) {
-                            countdown = 0
+                            shutter = shutter.reduce(CaptureEvent.CameraFailed())
                             capture = null
                             message = "相机启动失败，请重试：${error.javaClass.simpleName}"
                         }
@@ -245,7 +250,7 @@ class MainActivity : ComponentActivity() {
             }
             onDispose {
                 disposed = true
-                countdown = 0
+                shutter = shutter.reduce(CaptureEvent.Detached)
                 capture = null
                 activeCamera = null
                 focusPoint = null
@@ -257,41 +262,54 @@ class MainActivity : ComponentActivity() {
                 boundCapture?.let { provider?.unbind(it) }
             }
         }
-        fun takePhoto() {
-                    if (saving || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-                    val camera = capture ?: return
-                    saving = true
-                    camera.targetRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, "PortraitCoach_${UUID.randomUUID()}.jpg")
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PortraitCoach")
-                    }
-                    val output = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
-                    try { camera.takePicture(output, ContextCompat.getMainExecutor(this@MainActivity), object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                            saving = false
-
-                            message = "已保存 · 点左下角查看照片"
+        fun handleShutter(event: CaptureEvent) {
+            val previous = shutter
+            shutter = previous.reduce(event)
+            if (previous.saving || !shutter.saving) return
+            val camera = capture
+            if (camera == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                shutter = shutter.reduce(CaptureEvent.SaveFailed())
+                message = "相机尚未就绪，请重试"
+                return
+            }
+            try {
+                camera.targetRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "PortraitCoach_${UUID.randomUUID()}.jpg")
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PortraitCoach")
+                }
+                val output = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
+                camera.takePicture(output, ContextCompat.getMainExecutor(this@MainActivity), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        val uri = result.savedUri
+                        if (uri == null) {
+                            shutter = shutter.reduce(CaptureEvent.SaveFailed())
+                            message = "未取得照片地址，请检查相册"
+                            return
                         }
-                        override fun onError(error: ImageCaptureException) {
-                            saving = false
-                            message = "保存失败，请重试（错误 ${error.imageCaptureError}）"
-                        }
-                    }) } catch (_: Exception) {
-                        saving = false
-                        message = "拍摄未完成，请重试"
+                        shutter = shutter.reduce(CaptureEvent.SaveSucceeded(uri.toString()))
+                        message = "已保存 · 点左下角查看照片"
                     }
-
-        }
-        LaunchedEffect(countdown > 0) {
-            while (countdown > 0) {
-                delay(1000)
-                if (countdown <= 0) break
-                if (countdown == 1) { countdown = 0; takePhoto() } else countdown--
+                    override fun onError(error: ImageCaptureException) {
+                        shutter = shutter.reduce(CaptureEvent.SaveFailed())
+                        message = "保存失败，请重试（错误 ${error.imageCaptureError}）"
+                    }
+                })
+            } catch (_: Exception) {
+                shutter = shutter.reduce(CaptureEvent.SaveFailed())
+                message = "拍摄未完成，请重试"
             }
         }
-        androidx.activity.compose.BackHandler(enabled = countdown > 0) { countdown = 0 }
+        LaunchedEffect(countdown) {
+            if (countdown > 0) {
+                delay(1000)
+                if (shutter.countdown == countdown) handleShutter(CaptureEvent.CountdownTick)
+            }
+        }
+        androidx.activity.compose.BackHandler(enabled = countdown > 0) {
+            shutter = shutter.reduce(CaptureEvent.CountdownCancelled)
+        }
         androidx.activity.compose.BackHandler(enabled = countdown == 0) {
             if (!saving && !importing && candidate == null) onBack()
         }
@@ -381,13 +399,11 @@ class MainActivity : ComponentActivity() {
             if (!permitted) Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("开启相机") }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onOpenGallery, enabled = !saving && countdown == 0 && !importing) { Text("相册") }
-                Button(enabled = capture != null && !saving && !importing, onClick = {
-                    if (countdown > 0) countdown = 0
-                    else if (timerEnabled) countdown = 3
-                    else takePhoto()
+                Button(enabled = (shutter.shutterEnabled || countdown > 0) && !importing, onClick = {
+                    handleShutter(CaptureEvent.ShutterPressed)
                 }, shape = CircleShape, modifier = Modifier.size(76.dp), contentPadding = PaddingValues(0.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF0F5F1), contentColor = Color(0xFF15221B))) {
-                    Text(if (saving) "保存中" else if (countdown > 0) "取消" else if (timerEnabled) "3秒拍" else "拍照", style = MaterialTheme.typography.titleMedium)
+                    Text(shutter.shutterLabel, style = MaterialTheme.typography.titleMedium)
                 }
                 TextButton(onClick = { settingsOpen = true }, enabled = !saving && countdown == 0 && !importing) { Text("拍摄设置") }
             }
@@ -425,7 +441,10 @@ class MainActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("三秒倒计时", Modifier.weight(1f))
-                        Switch(checked = timerEnabled, onCheckedChange = { timerEnabled = it })
+                        Switch(checked = timerEnabled, onCheckedChange = {
+                            timerEnabled = it
+                            shutter = shutter.reduce(CaptureEvent.TimerChanged(it))
+                        })
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("动作轮廓", Modifier.weight(1f))

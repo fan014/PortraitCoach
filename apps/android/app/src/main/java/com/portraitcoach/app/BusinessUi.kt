@@ -76,7 +76,7 @@ fun BusinessSettings(endpoint: String, onSave: (String, String) -> Unit, onClose
             Text("填 A 提供的业务服务根地址与内测凭据。凭据仅保留当前页面内存，重建后需重填。")
             OutlinedTextField(address, { address = it }, label = { Text("https://服务域名") })
             OutlinedTextField(token, { token = it }, label = { Text("内测凭据") }, visualTransformation = PasswordVisualTransformation())
-            Text("USB 调试：adb reverse tcp:8080 tcp:8080，然后填 http://127.0.0.1:8080")
+            Text("USB 调试：adb reverse tcp:8000 tcp:8000，然后填 http://127.0.0.1:8000")
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = { TextButton(onClick = {
