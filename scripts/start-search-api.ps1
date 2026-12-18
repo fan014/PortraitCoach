@@ -2,7 +2,9 @@ param(
     [ValidateRange(1, 65535)]
     [int]$Port = 8000,
     [string]$Python = 'python',
-    [switch]$NoMedia
+    [switch]$NoMedia,
+    [ValidateSet('html', 'api')]
+    [string]$CommonsMode = 'html'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +37,7 @@ $settings = @{
     PORTRAITCOACH_MEDIA_DIR = '.data/search-media'
     PORTRAITCOACH_INLINE_WORKER = '1'
     PORTRAITCOACH_SEARCH_BACKEND = 'portraitcoach_worker.backend:create_backend'
+    PORTRAITCOACH_COMMONS_MODE = $CommonsMode
     PYTHONPATH = ($pythonPathParts | Where-Object { $_ }) -join ';'
 }
 if ($NoMedia) {
@@ -49,9 +52,10 @@ try {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
     }
-    Write-Host "Real-source API (Wikimedia Commons): $($settings.PORTRAITCOACH_PUBLIC_BASE_URL)/docs"
+    Write-Host "Real-source API (Wikimedia Commons, $CommonsMode mode): $($settings.PORTRAITCOACH_PUBLIC_BASE_URL)/docs"
     Write-Host "Pilot credential (local only): $pilotKey"
     Write-Host "Submit one itinerary at a time on the first live run to avoid Commons rate limits."
+    Write-Host "HTML mode parses public MediaSearch and file pages; it does not call api.php/rest.php."
     & $Python -m uvicorn portraitcoach_api.app:create_app --factory --host 127.0.0.1 --port $Port --no-access-log
     if ($LASTEXITCODE -ne 0) { throw "Business API failed to start, exit code $LASTEXITCODE" }
 } finally {
