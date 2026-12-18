@@ -54,7 +54,7 @@ Pexels 不是国内服务，**不能承诺中国大陆网络稳定可用**；本
 ## 4. 运行和切换
 
 ```powershell
-cd E:\mycodes\PortraitCoach\PortraitCoach
+# 在仓库根目录执行
 $env:PYTHONPATH = "$PWD\services\worker;$PWD\services\api"
 $env:PORTRAITCOACH_PEXELS_KEY = "你的 Pexels API Key"
 
