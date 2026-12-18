@@ -10,6 +10,7 @@
 *.sqlite*
 local.properties
 .gradle/
+.kotlin/
 build/
 DerivedData/
 __pycache__/
@@ -21,3 +22,4 @@ datasets/private/
 uploads/
 *.log
 releases/*.apk
+.local-toolchain/

@@ -56,7 +56,7 @@ fun LibraryImage(photo: LibraryPhoto, detail: Boolean, modifier: Modifier) {
 }
 
 @Composable
-fun PhotoGallery(onCamera: () -> Unit) {
+fun PhotoGallery(backLabel: String = "拍摄", onCamera: () -> Unit) {
     val context = LocalContext.current
     var photos by remember { mutableStateOf<List<LibraryPhoto>>(emptyList()) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -81,7 +81,7 @@ fun PhotoGallery(onCamera: () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { if (selectedId != null) selectedId = null else onCamera() }) {
-                Text(if (selectedId != null) "‹ 相册" else "‹ 拍摄")
+                Text(if (selectedId != null) "‹ 相册" else "‹ $backLabel")
             }
             Text(if (selectedId != null) "照片" else "我的相册", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(enabled = !loading && !updating, onClick = { refresh++ }) { Text("刷新") }
