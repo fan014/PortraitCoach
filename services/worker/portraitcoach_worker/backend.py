@@ -22,6 +22,7 @@ from .models import FoundCandidate, SourceItem, SourceSearchResult
 from .relevance import combine_evidence, is_off_topic, metadata_has_person, query_has_person
 from .rights import classify_license
 from .sources.wikimedia import WikimediaCommonsSource
+from .sources.wikimedia_html import WikimediaCommonsHtmlSource
 from .textutil import find_alias_matches
 
 DEFAULT_MAX_GROUPS = 8
@@ -335,14 +336,22 @@ class PortraitCoachSearchBackend:
 
 def create_backend(settings: object) -> PortraitCoachSearchBackend:
     media_dir = Path(getattr(settings, "media_dir", ".data/media"))
-    source = WikimediaCommonsSource(
-        media_dir,
+    mode = os.environ.get("PORTRAITCOACH_COMMONS_MODE", "html").strip().lower()
+    common = dict(
         enabled=_env_bool("PORTRAITCOACH_SOURCE_WIKIMEDIA", True),
         fetch_media=_env_bool("PORTRAITCOACH_FETCH_MEDIA", True),
         max_queries=_env_int("PORTRAITCOACH_COMMONS_MAX_QUERIES", 3),
         request_interval=_env_float("PORTRAITCOACH_COMMONS_REQUEST_INTERVAL", 1.0),
         user_agent=os.environ.get("PORTRAITCOACH_WIKIMEDIA_USER_AGENT") or None,
     )
+    if mode == "html":
+        source = WikimediaCommonsHtmlSource(
+            media_dir,
+            max_file_pages=_env_int("PORTRAITCOACH_COMMONS_HTML_MAX_FILE_PAGES", 8),
+            **common,
+        )
+    else:
+        source = WikimediaCommonsSource(media_dir, **common)
     return PortraitCoachSearchBackend(
         source,
         portrait_filter=os.environ.get(

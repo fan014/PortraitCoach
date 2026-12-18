@@ -1,9 +1,9 @@
-# PortraitCoach C · 行程找图 Worker（第一、二周 + 高德/Pexels 备用源）
+# PortraitCoach C · 行程找图 Worker（第一、二周 + 备用源 + Commons HTML 模式）
 
 本目录实现 C 角色的行程找图链路：
 
 - 中文多日行程 → 按天/景点/场景分组 → 人像优先的查询词；
-- 首个真实来源适配器：**Wikimedia Commons**；
+- 首个真实来源适配器：**Wikimedia Commons**，默认 HTML 公开页面抓取，保留官方 API 模式；
 - 高德 POI 2.0 官方接口备用源（国内可达，只返回景点/场景照片链接）；
 - Pexels 官方 API 人像备用源（国际源，需 API Key，可通过派生权限交给拍摄模块）；
 - 逐图许可分类、来源/作者/许可链接记录；
@@ -29,7 +29,8 @@ portraitcoach_worker/
   dedupe.py           去重和相关度排序
   media.py            图片签名/尺寸校验与内容寻址媒体文件
   http_client.py      HTTPS + 域名白名单 + 大小/超时限制
-  sources/wikimedia.py  Commons 搜索、imageinfo、媒体读取
+  sources/wikimedia.py  Commons REST/imageinfo 模式与媒体读取
+  sources/wikimedia_html.py   Commons MediaSearch/文件页 HTML 模式
   sources/amap.py     高德 POI 2.0 官方接口与照片解析
   amap_backend.py     高德专属 SearchBackend（link/preview-only）
   amap_probe.py       高德照片探测 CLI
@@ -38,7 +39,7 @@ portraitcoach_worker/
   pexels_probe.py     Pexels 探测/本地验证 CLI
   backend.py          Commons 的 A 接口实现与 create_backend 工厂
   __main__.py         Commons/行程 CLI
-tests/                81 个离线单元测试
+tests/                88 个离线单元测试
 ```
 
 ## 运行前
@@ -80,6 +81,28 @@ python -m portraitcoach_worker "乌镇两日。第一天西栅河边拍全身，
 脚本会打印本次内测凭据。Swagger UI 在 `http://127.0.0.1:8000/docs`：先用
 `PilotBearer` 调 `POST /v1/sessions`，再换 `SessionBearer` 调
 `POST /v1/search-jobs`（带 `Idempotency-Key`），轮询后读取结果。
+
+### Commons HTML 模式
+
+`start-search-api.ps1` 默认以 HTML 模式启动：抓取 `Special:MediaSearch` 公开页面和
+文件页，解析内嵌搜索结果、许可模板、作者和分类，不再请求 `api.php`/`rest.php`。
+HTML 模式同样按项目 UA、1 秒请求间隔、每组最多 3 条查询、每次最多读取 8 个文件页执行；
+不需要 API Key。
+
+```powershell
+# 默认 HTML
+powershell -ExecutionPolicy Bypass -File .\scripts\start-search-api.ps1
+
+# 切回官方 API 模式
+powershell -ExecutionPolicy Bypass -File .\scripts\start-search-api.ps1 -CommonsMode api
+```
+
+当前实测（2026-12-18）：Commons 文件页 HTML 解析正常；HTML 模式已经真实返回过
+`Wuzhen Xizha 2009-15.jpg`（CC BY-SA 3.0，作者 Gerbil），1280px 媒体文件下载/校验/写入
+`media_key` 也正常。但 `Special:MediaSearch` 仍会间歇性返回 `Search is currently too busy`，
+一次乌镇运行出现 `partial` / `PROVIDER_RATE_LIMITED`，尚未稳定跑完两套验收行程；同期 REST
+API 搜索可以返回结果。因此需要立即稳定运行时请用 `-CommonsMode api`。详细实现和对比见
+`docs/14-c-commons-html.md`。
 
 ### 高德 POI 备用源（国内官方接口）
 
@@ -124,6 +147,8 @@ Pexels 没有结构化地点字段，地点证据多会标为 `similar_scene`。
 | `PORTRAITCOACH_DEMO` | `0`（真实搜索） | 真实搜索时不能为 `1` |
 | `PORTRAITCOACH_SOURCE_WIKIMEDIA` | `1` | 首个来源总开关 |
 | `PORTRAITCOACH_FETCH_MEDIA` | `1` | 是否把允许衍生的图下载到共享媒体目录 |
+| `PORTRAITCOACH_COMMONS_MODE` | `html` | `html` 使用公开 MediaSearch/文件页；`api` 使用 REST/imageinfo |
+| `PORTRAITCOACH_COMMONS_HTML_MAX_FILE_PAGES` | `8` | HTML 模式每次搜索最多读取的文件页数 |
 | `PORTRAITCOACH_COMMONS_MAX_QUERIES` | `3` | 每个分组最多实际发出的查询数 |
 | `PORTRAITCOACH_COMMONS_REQUEST_INTERVAL` | `1.0` | 两次 Commons 请求的最小间隔秒数 |
 | `PORTRAITCOACH_PORTRAIT_FILTER` | `auto` | 人像线索过滤：`auto` 有线索时只保留线索、无线索时保留候选；`strict` 只保留线索；`off` 只排序 |
@@ -144,7 +169,8 @@ Pexels 没有结构化地点字段，地点证据多会标为 `similar_scene`。
 | `PORTRAITCOACH_PEXELS_REQUEST_INTERVAL` | `0.5` | 两次 Pexels 请求最小间隔秒数 |
 
 业务 API 的其余变量见 `services/api/README.md`。`start-search-api.ps1` 已经把
-`PYTHONPATH`、Commons 来源工厂和真实模式配置好；高德使用 `start-amap-api.ps1`。
+`PYTHONPATH`、Commons 来源工厂和真实模式配置好，默认 Commons HTML 模式并可用
+`-CommonsMode api` 切回 API；高德使用 `start-amap-api.ps1`。
 
 ## 权限口径（第一周）
 
@@ -163,12 +189,14 @@ reference；其再使用条款需要另行确认。Pexels 照片按来源许可�
 
 ## 当前完成 / 下一步
 
-已完成：规则解析、C1 分组和查询词、Commons 首源（REST 搜索 + imageinfo）、权限映射、
-去重、实际证据排序、人像线索过滤、明显无关/安全和地理同名词防护、媒体校验/落盘、
-SearchBackend 工厂、高德 POI 备用源适配器、Pexels 人像备用源适配器、81 项离线单元测试；
-两套验收行程已在真实 Commons 返回候选，完整 API 下也走过“任务 → 结果 → reference →
-可读媒体”。第二周真实运行中，乌镇两日返回 2+1 条、杭州两日返回 4+4 条（地点证据和
-人像线索优先，数量比第一周少）。高德和 Pexels 适配器尚未用有效 Key 做真实照片验证。
+已完成：规则解析、C1 分组和查询词、Commons 首源（默认 HTML 模式，保留 REST/imageinfo
+API 模式）、权限映射、去重、实际证据排序、人像线索过滤、明显无关/安全和地理同名词防护、
+媒体校验/落盘、SearchBackend 工厂、高德 POI 备用源适配器、Pexels 人像备用源适配器、
+88 项离线单元测试；两套验收行程已在真实 Commons API 返回候选，完整 API 下也走过
+“任务 → 结果 → reference → 可读媒体”。第二周真实运行中，乌镇两日返回 2+1 条、杭州
+两日返回 4+4 条（地点证据和人像线索优先，数量比第一周少）。HTML 模式已真实返回过乌镇
+西栅候选并完成 1280px 媒体下载；但 MediaSearch 会间歇性返回 “Search is currently too
+busy”，尚未稳定完成完整两套行程。高德和 Pexels 适配器尚未用有效 Key 做真实照片验证。
 
 下一步：更可靠的眼/脸/主体检测和质量判定（当前只是可解释的文本线索，不是图像级
 人物分割）、更完整排序、跨任务去重与撤销重验、第二个来源/通用索引，以及东栅这类
