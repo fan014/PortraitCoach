@@ -6,7 +6,7 @@
 - 计划页新增“从手机文件导入照片（仅本机）”：系统文件选择器 `image/*` → 相机参考确认页 → 端侧 ML Kit 骨架/人物外沿提取 → 保存为私人参考；不上传、不入公共库/离线包。
 - 找到并扩展了已有框架提取链路：`ReferenceImporter.analyze`（ML Kit PoseDetection + Selfie Segmentation）→ `PersonTracing.extractPeople(maxPeople=6)` → `ImportedReference.personLines` → `FramingOverlay`。外部灵感私人参考和手机文件导入都走这条链路；参考里有多人时会保存并叠加所有显著人物外沿，实时姿势比较仍只对 ML Kit 识别的主人物生效（Pose 库没有多人骨架 API）。
 - 外部灵感和后端代理仍保持 `review_only=true/training_allowed=false`，作者缺失固定“见原帖”，原帖入口始终保留；后端预览地址为 30 分钟签名代理，不再由 App 直连缩略图主机。
-- 验证：134 项 Android 单元测试通过，`assembleDebug` 成功，`lintDebug` 为 `No issues found`；Python API+worker 回归 91 passed、2 skipped。安装包 `releases/PortraitCoach-0.20.0-build21.apk`。真机相机、文件选择器和多人轮廓仍待连接设备验收。详见 [后端灵感代理与多人框架](../../docs/17-inspiration-backend-and-multiperson.md)。
+- 验证：134 项 Android 单元测试通过，`assembleDebug` 成功，`lintDebug` 为 `No issues found`；Python API+worker 回归 113 passed、2 skipped（worker 96、API 17）。安装包 `releases/PortraitCoach-0.20.0-build21.apk`。真机相机、文件选择器和多人轮廓仍待连接设备验收。详见 [后端灵感代理与多人框架](../../docs/17-inspiration-backend-and-multiperson.md)。
 
 ## 0.19 端侧姿势指导与外部灵感
 

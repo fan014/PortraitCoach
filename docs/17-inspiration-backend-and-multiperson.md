@@ -147,7 +147,7 @@ Android 新增/更新测试：
 
 ```text
 Android：16 个测试类，134 项，0 failed；assembleDebug 成功；lintDebug: No issues found
-Python：services/worker/tests + services/api/tests = 91 passed, 2 skipped
+Python：services/worker/tests + services/api/tests = 113 passed, 2 skipped（合并 main 后：worker 96、API 17）
 APK：releases/PortraitCoach-0.20.0-build21.apk（114,602,931 字节）
 SHA-256：93CA1FA1704AE4749A4F67B28855474AB6508AD2B67617262211D14ABD7650E7
 ```

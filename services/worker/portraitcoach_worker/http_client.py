@@ -125,13 +125,16 @@ class SafeHttpClient:
         deadline: float,
         max_bytes: int,
         accept: str = "*/*",
+        headers: dict[str, str] | None = None,
     ) -> tuple[bytes, str, str]:
-        headers = {
+        request_headers = {
             "User-Agent": self._user_agent,
             "Accept": accept,
             "Accept-Encoding": "identity",
         }
-        response, final_url = self._open(url, deadline=deadline, headers=headers)
+        if headers:
+            request_headers.update(headers)
+        response, final_url = self._open(url, deadline=deadline, headers=request_headers)
         try:
             content_type = response.headers.get("Content-Type", "")
             content_length = response.headers.get("Content-Length")
@@ -164,6 +167,7 @@ class SafeHttpClient:
         deadline: float,
         params: dict[str, object] | None = None,
         max_bytes: int = 2_000_000,
+        headers: dict[str, str] | None = None,
     ) -> dict:
         if params:
             query = urllib.parse.urlencode(params, doseq=True)
@@ -174,6 +178,7 @@ class SafeHttpClient:
             deadline=deadline,
             max_bytes=max_bytes,
             accept="application/json",
+            headers=headers,
         )
         try:
             payload = json.loads(data)

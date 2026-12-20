@@ -48,7 +48,7 @@
 - 计划页新增“从手机文件导入照片（仅本机）”，系统文件选择器 → 端侧 ML Kit 骨架/人物外沿 → 私人参考，不上传、不入公共库或离线包。
 - 外部灵感和手机文件导入都复用并扩展了已有框架提取链路：`ReferenceImporter.analyze` → `PersonTracing.extractPeople(maxPeople=6)` → `FramingOverlay`；多人参考会叠加所有显著人物外沿，主人物仍做实时姿势比较（ML Kit Pose 无多人骨架 API）。
 - 手机当前连接的内测服务器需要重新部署 `services/api` + `services/worker` 才启用新代理接口；未部署时新 APK 自动回退直连公开索引（同样带重试与第二查询变体）。
-- 验证：Android 134 项测试通过，APK 0.20.0 / build 21 构建与 Lint 通过；Python API+worker `91 passed, 2 skipped`。真机文件选择器、多人叠加与相机效果仍待验收。详见 [17 · 后端灵感代理、手机文件导入与多人构图框架](docs/17-inspiration-backend-and-multiperson.md)。
+- 验证：Android 134 项测试通过，APK 0.20.0 / build 21 构建与 Lint 通过；Python API+worker `113 passed, 2 skipped`（worker 96 通过、API 17 通过）。真机文件选择器、多人叠加与相机效果仍待验收。详见 [17 · 后端灵感代理、手机文件导入与多人构图框架](docs/17-inspiration-backend-and-multiperson.md)。
 
 ## 0.19 端侧姿势指导与外部灵感
 
