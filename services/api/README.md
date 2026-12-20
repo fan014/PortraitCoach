@@ -32,6 +32,14 @@ python -m pip install -r services/api/requirements.txt
 - 调用第三方时从行程中抽取地点和拍摄偏好，设置每个来源的超时。超过租约的结果不会发布。最多 50 个分组、200 张图。提供 HTTPS 来源地址。每张图注明预览、下载、衍生许可，以及地点证据。没有确证时使用 `similar_scene` 或 `unknown`。
 - 将允许下发并生成轮廓的图片完成格式和尺寸校验后，以唯一文件名原子写入 `settings.media_dir`，再把文件名填到 `media_key`。支持 JPEG 和 PNG，最大 5.5 MB。图源与 Worker 使用同一个私有媒体目录。仅有链接或媒体尚未就绪的候选可用于浏览，业务 API 不从调用方传入的网址下载文件。
 
+## 外部灵感后端代理（0.20）
+
+- `POST /v1/inspiration/search`：需要匿名安装会话；请求 `{"keyword":"乌镇西栅 全身","platforms":["xiaohongshu","douyin"]}`。后端复用 `portraitcoach_worker.social_crawler` 的公开索引解析，带两档查询变体、超时/429/5xx 有限重试、进程内短时缓存和 1 小时内上次成功结果回退。返回条目始终 `review_only=true`、`training_allowed=false`，作者缺失时 `author_display="见原帖"`。
+- `GET /v1/inspiration/preview?ticket=...`：签名短时预览代理（不要求会话，ticket 30 分钟过期，仅代理白名单公开缩略图）。
+- 关键环境变量：`PORTRAITCOACH_INSPIRATION_TIMEOUT`(7s)、`PORTRAITCOACH_INSPIRATION_INTERVAL`(0.6s)、`PORTRAITCOACH_INSPIRATION_CACHE_TTL`(600s)、`PORTRAITCOACH_INSPIRATION_BUDGET`(14s)、`PORTRAITCOACH_INSPIRATION_STALE_TTL`(3600s)。无需新增第三方密钥。
+- 部署：Docker 镜像已复制 `services/api/portraitcoach_api` 与 `services/worker/portraitcoach_worker`；更新后需 `docker compose up -d --build`（或重启本机 `start-search-api.ps1`）。Android 0.20 会优先调用该接口，旧服务器返回 404 时回退直连公开索引。
+- 详细行为与验证见 [17 · 外部灵感后端代理、手机文件导入与多人构图框架](../../docs/17-inspiration-backend-and-multiperson.md)。
+
 ## 配置与测试
 
 | 环境变量 | 用途 |

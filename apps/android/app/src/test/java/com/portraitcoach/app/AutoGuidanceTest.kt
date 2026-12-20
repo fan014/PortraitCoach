@@ -76,5 +76,18 @@ class AutoGuidanceTest {
         assertFalse(cue.aligned)
         assertTrue(cue.text.contains("完整入画"))
     }
-}
 
+    @Test fun importedReferenceWaitsForPoseMatchAfterCompositionIsStable() {
+        val engine = AutoGuidance()
+        val reference = referenceShape(PracticeGuide())
+        val box = SubjectBox(.4f, .12f, .6f, .9f)
+        val raised = PoseShape(reference.joints + (Joint.RIGHT_WRIST to GuidePoint(.3f, .1f)))
+        assertFalse(engine.update(PoseObservation(0, box, 1f, shape = raised), template, false, 0, reference).aligned)
+        val cues = engine.update(PoseObservation(800, box, 1f, shape = raised), template, false, 800, reference)
+        assertFalse(cues.aligned)
+        assertTrue(cues.text.contains("放低"))
+        val matched = engine.update(PoseObservation(900, box, 1f, shape = reference), template, false, 900, reference)
+        assertTrue(matched.aligned)
+        assertTrue(matched.text.contains("姿势已接近参考"))
+    }
+}

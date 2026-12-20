@@ -96,6 +96,51 @@ class ProviderList(BaseModel):
     items: list[ProviderCapability]
 
 
+class InspirationSearchRequest(BaseModel):
+    keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    platforms: list[Literal["xiaohongshu", "douyin"]] = Field(
+        default_factory=lambda: ["xiaohongshu", "douyin"], min_length=1, max_length=2,
+    )
+
+    @field_validator("platforms")
+    @classmethod
+    def distinct_inspiration_platforms(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Inspiration platforms must be distinct")
+        return value
+
+
+class InspirationItem(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    platform: Literal["xiaohongshu", "douyin"]
+    platform_label: str
+    title: str = Field(max_length=200)
+    source_url: ExternalURL
+    preview_url: str | None = Field(default=None, max_length=4096)
+    author: str | None = Field(default=None, max_length=200)
+    author_display: str = Field(max_length=200)
+    width: int | None = Field(default=None, ge=1)
+    height: int | None = Field(default=None, ge=1)
+    review_only: Literal[True] = True
+    training_allowed: Literal[False] = False
+
+
+class InspirationSourceReport(BaseModel):
+    platform: Literal["xiaohongshu", "douyin"]
+    platform_label: str
+    status: Literal["ok", "partial", "empty", "disabled", "timeout", "rate_limited", "error"]
+    result_count: int = Field(ge=0)
+    reason_code: str | None = None
+    cached: bool = False
+
+
+class InspirationSearchResponse(BaseModel):
+    outcome: Literal["full", "partial", "empty", "failed"]
+    items: list[InspirationItem] = Field(max_length=60)
+    sources: list[InspirationSourceReport] = Field(max_length=4)
+    notice: str | None = None
+
+
 class SourceReport(BaseModel):
     provider_id: Identifier
     status: Literal["ok", "partial", "empty", "disabled", "timeout", "rate_limited", "error"]

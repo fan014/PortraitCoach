@@ -32,7 +32,7 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
                     onConfirm: (ImportedReference) -> Unit, onCancel: () -> Unit, error: String? = null,
                     appearance: OutlineAppearance = OutlineAppearance(), onAppearanceChange: (OutlineAppearance) -> Unit = {},
                     aiConfig: AiSketchConfig = AiSketchConfig(), onConfigureAi: () -> Unit = {},
-                    allowCloud: Boolean = true) {
+                    allowCloud: Boolean = reference.attribution.cloudUploadAllowed) {
     val context = LocalContext.current
     val previewHeight=(LocalConfiguration.current.screenHeightDp*.36f).coerceIn(120f,320f).dp
     var bitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
@@ -76,6 +76,8 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                 Text("编辑样图构图", style = MaterialTheme.typography.titleLarge)
                 Text("先裁掉截图界面，再点选桥栏、屋顶等边缘。人物与景物按同一画幅映射。", style = MaterialTheme.typography.bodySmall)
+                Text(reference.attribution.displayLine(), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary)
                 Box(Modifier.fillMaxWidth().height(previewHeight).onSizeChanged { viewport = it }) {
                     Canvas(Modifier.fillMaxSize().pointerInput(drawing, scaleX, scaleY, points, busy, viewMode) {
                         detectTapGestures { tap ->
@@ -109,7 +111,10 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("先裁剪再生成：保留人物、头发和衣服结构，去掉背景、阴影和碎纹理。生成后请切换原图检查位置与动作。",style=MaterialTheme.typography.bodySmall)
-                if (!allowCloud) Text("此网络参考图仅用于本地轮廓处理，云手绘入口未开放。",style=MaterialTheme.typography.bodySmall)
+                if (!allowCloud) Text(
+                    if (reference.attribution.isPrivate) "私人参考仅在本机提取、叠加和对比，不上传云端；云手绘入口未开放。"
+                    else "该参考的权限不允许云端处理，云手绘入口未开放。",
+                    style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!busy && allowCloud,onClick=onConfigureAi) { Text(if(aiConfig.endpoint.isBlank()) "配置 Seedream 手绘接口" else "修改 AI 接口") }
                 if(aiConfig.endpoint.isNotBlank()) Text("将发送裁剪样图至 ${runCatching { java.net.URI(aiConfig.endpoint).host }.getOrDefault("")}；模型调用可能收费。",style=MaterialTheme.typography.bodySmall)
                 Button(enabled=allowCloud && !busy && cropped!=null && bitmap!=null && points.isEmpty(),onClick={
@@ -176,4 +181,3 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
         }
     }
 }
-

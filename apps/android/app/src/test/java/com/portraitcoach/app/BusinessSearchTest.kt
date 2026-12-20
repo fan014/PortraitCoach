@@ -162,4 +162,20 @@ class BusinessSearchTest {
         } finally { server.close();worker.join(5000) }
         assertNull(serverFailure.get())
     }
+
+    @Test fun inspirationUsesOurBackendRelayAndParsesPreviewUrl() = runBlocking {
+        var requestedBody: String? = null
+        val repo = BusinessSearchRepository("https://api.example", "pilot", Memory(), Fake { _, url, _, body ->
+            if (url.endsWith("/v1/inspiration/search")) {
+                requestedBody = body
+                assertTrue(url.startsWith("https://api.example/v1/inspiration/search"))
+                response("""{"outcome":"full","items":[{"id":"x1","platform":"xiaohongshu","platform_label":"小红书","title":"乌镇西栅 拍照","source_url":"https://www.xiaohongshu.com/explore/63b12814000000001f0010ca","preview_url":"https://60.205.244.91/v1/inspiration/preview?ticket=abc","author":null,"author_display":"见原帖","width":720,"height":960,"review_only":true,"training_allowed":false}],"sources":[{"platform":"xiaohongshu","platform_label":"小红书","status":"ok","result_count":1,"cached":false}]}""")
+            } else error("unexpected backend request: $url")
+        })
+        val result = repo.inspiration("乌镇西栅 全身")
+        assertEquals("乌镇西栅 全身", JSONObject(requestedBody!!).getString("keyword"))
+        assertEquals(1, result.items.size)
+        assertEquals("https://60.205.244.91/v1/inspiration/preview?ticket=abc", result.items.single().previewUrl)
+        assertEquals("来源：小红书 · 作者：见原帖", result.items.single().attributionLine)
+    }
 }

@@ -1,4 +1,4 @@
-# PortraitCoach C · 行程找图 Worker（第一、二周 + Commons HTML 模式）
+# PortraitCoach C · 行程找图 Worker（Commons + 社交参考预筛）
 
 本目录实现 C 角色的行程找图链路：
 
@@ -8,6 +8,7 @@
 - 去重、地点/人像证据排序，以及按标题/描述/分类的人像线索过滤；
 - 只有允许下载且允许衍生的图片才会下载、校验并原子写入共享媒体目录；
 - 以 A 的 `SearchBackend` 接口接入业务 API。
+- 新增公开索引爬虫：按地点/景点/场景/景别/姿势预筛小红书、抖音等候选，生成 `link_only` 人工审核队列（不是训练集）。
 
 公开的 Openverse/Brave 在当前探测网络超时，Commons 的旧 `list=search` 接口返回过
 `cirrussearch-too-busy-error`；REST 搜索接口成功返回过真实页面。高频探测会触发限制，
@@ -27,11 +28,12 @@ portraitcoach_worker/
   dedupe.py           去重和相关度排序
   media.py            图片签名/尺寸校验与内容寻址媒体文件
   http_client.py      HTTPS + 域名白名单 + 大小/超时限制
+  social_crawler/     公开索引社交素材预筛（360 索引 + 小红书笔记页 + 可选人物检测）
   sources/wikimedia.py  Commons REST/imageinfo 模式与媒体读取
   sources/wikimedia_html.py   Commons MediaSearch/文件页 HTML 模式
   backend.py          A 接口实现与 create_backend 工厂
   __main__.py         本地 CLI
-tests/                66 个离线单元测试
+tests/                74 个离线单元测试
 ```
 
 ## 运行前
@@ -96,6 +98,39 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-search-api.ps1 -Commons
 API 搜索可以返回结果。因此需要立即稳定运行时请用 `-CommonsMode api`。详细实现和对比见
 `docs/14-c-commons-html.md`。
 
+### 社交参考素材预筛爬虫（公开索引）
+
+按景点/场景/姿势词预筛小红书、抖音候选，下载小尺寸审核缩略图，输出 HTML 审核页。
+**所有候选都是 `link_only`、`training_allowed=false`，只用于人工筛选和联系授权，不得直接送入训练。**
+完整设计、配置和真实运行记录见 [15 · 社交预筛爬虫](../docs/15-c-social-crawler.md)。
+
+```powershell
+# 不联网，只看查询
+python -m portraitcoach_worker.social_crawler `
+  --place 乌镇 --spot 西栅 --scene 河边 --shot 全身 `
+  --poses 站立,侧身 --styles 自然 --dry-run
+
+# 真实预筛（输出在 .data/social-crawl/）
+python -m portraitcoach_worker.social_crawler `
+  --place 乌镇 --spot 西栅 --scene 河边 --shot 全身 `
+  --poses 站立,侧身 --styles 自然 `
+  --platforms xiaohongshu,douyin --queries-per-platform 3 --max-items 12 `
+  --min-width 500 --min-height 600 --person-detect `
+  --interval 1.0 --max-seconds 150
+
+# 两目标示例配置
+python -m portraitcoach_worker.social_crawler `
+  services/worker/examples/social-crawl.wuzhen-hangzhou.json `
+  --out .data/social-crawl/wuzhen-hangzhou --person-detect
+```
+
+产物：`candidates.jsonl`、`candidates.csv`、`rejected.jsonl`、`summary.json`、
+`review/index.html`、`review/previews/`。`--person-detect` 是可选的画面人物门禁，
+需要本机有 `torch`/`torchvision`，首次使用会下载约 13.4MB 的 COCO 预训练权重；
+不开启时仅用文本线索。`--allow-similar-location` 允许城市/上位地点候选并标记
+`similar_scene`；默认要求具体景点文字证据。每条候选保留作者；公开索引没有作者字段时
+`author_display` 和审核页明确写“见原帖”，原帖链接始终保留。
+
 ## 配置
 
 | 环境变量 | 默认 | 说明 |
@@ -131,13 +166,14 @@ API 搜索可以返回结果。因此需要立即稳定运行时请用 `-Commons
 
 已完成：规则解析、C1 分组和查询词、Commons 首源（REST 搜索 + imageinfo）、权限映射、
 去重、实际证据排序、人像线索过滤、明显无关/安全和地理同名词防护、媒体校验/落盘、
-SearchBackend 工厂、Commons HTML 模式、66 项离线单元测试；两套验收行程已在真实
+SearchBackend 工厂、Commons HTML 模式、社交参考预筛爬虫（360 公开索引 + 小红书公开
+笔记页 + 可选画面人物检测）、74 项离线单元测试；两套验收行程已在真实
 API 来源返回候选，完整 API 下也走过“任务 → 结果 → reference → 可读媒体”。第二周
 真实运行中，乌镇两日返回 2+1 条、杭州两日返回 4+4 条（地点证据和人像线索优先，数量
 比第一周少）。HTML 模式已真实返回过乌镇西栅候选并完成 1280px 媒体下载；但 MediaSearch
 会间歇性返回 “Search is currently too busy”，尚未稳定完成完整两套行程。
 
-下一步：更可靠的眼/脸/主体检测和质量判定（当前只是可解释的文本线索，不是图像级
-人物分割）、更完整排序、跨任务去重与撤销重验、第二个来源/通用索引，以及东栅这类
+下一步：把社交预筛接到人工授权/标注流程和业务 API，继续完善姿态与构图质量判定、
+更完整排序、跨任务去重与撤销重验，以及东栅这类
 低覆盖景点的召回。当前 `location_match` 主要依据 Commons 的标题/描述/分类文字证据；
 仅匹配到城市时标为 `similar_scene`。

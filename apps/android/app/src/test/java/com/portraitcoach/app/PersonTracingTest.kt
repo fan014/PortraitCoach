@@ -56,4 +56,22 @@ class PersonTracingTest {
         val reference=ImportedReference(shape,.75f,scenery=listOf(SceneLine(listOf(GuidePoint(.3f,.3f),GuidePoint(.5f,.5f)),SceneDepth.BODY_DETAIL)))
         assertTrue(reference.lensAdvice(1f,3f).startsWith("建议 2.0×"))
     }
+    @Test fun extractsMultiplePeopleAsCompositionFramesAndDropsTinyUnrelatedBlob() {
+        val w = 96
+        val data = FloatArray(w * w) { i ->
+            val x = i % w; val y = i / w
+            val first = x in 12..34 && y in 10..82
+            val second = x in 55..82 && y in 18..86
+            val tiny = x in 0..2 && y in 0..2
+            if (first || second || tiny) .95f else .05f
+        }
+        val primaryAnchors = listOf(GuidePoint(.25f,.3f),GuidePoint(.35f,.3f),GuidePoint(.25f,.6f),GuidePoint(.35f,.6f))
+        val outlines = PersonTracing.extractPeople(w,w,data,FloatArray(w*w),primaryAnchors,maxPeople=4).filter { !it.detail }
+        assertTrue(outlines.any { line -> line.points.all { it.x < .45f } })
+        assertTrue(outlines.any { line -> line.points.all { it.x > .5f } })
+        assertTrue(outlines.none { line -> line.points.all { it.x < .05f } })
+        val single = PersonTracing.extract(w,w,data,FloatArray(w*w),primaryAnchors)
+        assertTrue(single.isNotEmpty())
+        assertTrue(single.all { line -> line.points.all { it.x < .45f } })
+    }
 }

@@ -1,5 +1,22 @@
 # Android M0 原型
 
+## 0.20 后端灵感代理、文件导入与多人框架（当前行为）
+
+- “搜索参考图片（外部灵感）”成为计划页主路径：从行程提取短关键词，优先调用业务后端 `POST /v1/inspiration/search`；后端不可用（旧服务器 404/5xx/网络异常）才回退直连公开索引。外部灵感开关全新安装默认开启，用户可关闭；失败时保留上次成功列表。
+- 计划页新增“从手机文件导入照片（仅本机）”：系统文件选择器 `image/*` → 相机参考确认页 → 端侧 ML Kit 骨架/人物外沿提取 → 保存为私人参考；不上传、不入公共库/离线包。
+- 找到并扩展了已有框架提取链路：`ReferenceImporter.analyze`（ML Kit PoseDetection + Selfie Segmentation）→ `PersonTracing.extractPeople(maxPeople=6)` → `ImportedReference.personLines` → `FramingOverlay`。外部灵感私人参考和手机文件导入都走这条链路；参考里有多人时会保存并叠加所有显著人物外沿，实时姿势比较仍只对 ML Kit 识别的主人物生效（Pose 库没有多人骨架 API）。
+- 外部灵感和后端代理仍保持 `review_only=true/training_allowed=false`，作者缺失固定“见原帖”，原帖入口始终保留；后端预览地址为 30 分钟签名代理，不再由 App 直连缩略图主机。
+- 验证：134 项 Android 单元测试通过，`assembleDebug` 成功，`lintDebug` 为 `No issues found`；Python API+worker 回归 91 passed、2 skipped。安装包 `releases/PortraitCoach-0.20.0-build21.apk`。真机相机、文件选择器和多人轮廓仍待连接设备验收。详见 [后端灵感代理与多人框架](../../docs/17-inspiration-backend-and-multiperson.md)。
+
+## 0.19 端侧姿势指导与外部灵感
+
+- 自有练习模板与用户本地导入继续使用端侧 ML Kit Pose Detection + Selfie Segmentation 提取骨架和外沿，`FramingOverlay` 叠加轮廓；新增 `PoseGuidance` 按身体局部坐标比较手腕、手肘、脚踝、膝盖，`AutoGuidance` 在构图稳定后还要姿势接近才进入就绪状态。
+- 半身/坐姿参考也可获得指导：脚踝不再是 PoseAnalyzer 的必需点，但参考中画出的手脚在实时画面缺失时会优先提示“未完整入画”。
+- 新增“外部灵感（仅浏览）”侧栏：默认关闭，由用户在本机开关并手动搜索公开图片索引（小红书/抖音）；每条固定显示来源、作者或“见原帖”，并提供“查看原帖”。外部结果没有生成轮廓/进入指导的入口。
+- 用户可在某条外部灵感上点击“存为私人参考”：只下载缩略图到本机缓存，在相机确认页经用户确认后作为 `SOCIAL_PRIVATE` 私人参考保存。该类参考禁用云端手绘、不进入公共模板库或离线包，离开相机时删除临时缓存。
+- 来源与权限写入 `ImportedReference.attribution`（`reference-pose.json` 版本 5）；`LOCAL_IMPORT` 与 `SOCIAL_PRIVATE` 默认不上云；旧版本地参考仍可读取并保守视为本机导入。
+- 验证：130 项 Android 单元测试通过，`assembleDebug` 成功，`lintDebug` 为 `No issues found`。安装包：`releases/PortraitCoach-0.19.0-build20.apk`（SHA-256 `3591FB2C107B14138EE47A2EC377E2B585ACA6E11C1856D56DD6E6BBFE9970B4`）。本机无连接设备，真机相机/ML Kit 精度与 Compose 交互仍待验收。详见 [端侧姿势指导与外部灵感](../../docs/16-android-pose-guidance-and-inspiration.md)。
+
 ## 0.16 D 第二周接口接入
 
 顶部“接口”可配置真实业务服务，支持测试会话、幂等提交、任务续查、分页候选、来源与处理权限、短期参考媒体刷新，以及网络选图进入已有裁剪确认页。凭据只留内存，重建后重填同一凭据续查。模拟入口保留且明确标注。详见 [第二周联调与进度检查](../../docs/11-android-week2-integration.md)。当前没有预发地址或真实图源/真机验收记录，不能据此认为第二周联合验收已完成。
@@ -92,7 +109,7 @@
 
 交付 `releases/PortraitCoach-0.9.0-build9.apk`。需真机验证旧照片扫描、新拍入库、重启后收藏保留、旋转与放大、返回拍摄、照片外部删除后的错误处理。历史章节说明的是旧版本行为，以此节为准。
 
-Kotlin + Compose + CameraX；当前版本 0.15.0，暂定 Android 10（API 29）及以上。
+Kotlin + Compose + CameraX；当前版本 0.20.0，暂定 Android 10（API 29）及以上。
 
 ## 构建
 
@@ -104,7 +121,7 @@ Kotlin + Compose + CameraX；当前版本 0.15.0，暂定 Android 10（API 29）
 ./scripts/android.ps1 -ToolchainRoot 'D:\android-toolchain' -Tasks assembleDebug
 ```
 
-脚本使用工具链目录的 JDK 17、Gradle 8.11.1 和 SDK 35，不修改系统 PATH。依赖首次下载需要网络。版本基于本机已有缓存固定，不代表最新版本。构建脚本当前面向 Windows，尚未提供 Gradle Wrapper。
+脚本优先使用仓库内 `.local-toolchain`（Gradle 8.11.1、SDK 35；若没有随工具链放置 `jdk-17`，使用已有 `JAVA_HOME`），找不到时回退到 `D:\android-toolchain`，不修改系统 PATH。依赖首次下载需要网络。版本基于本机已有缓存固定，不代表最新版本。构建脚本当前面向 Windows，尚未提供 Gradle Wrapper。
 
 APK：`app/build/outputs/apk/debug/app-debug.apk`。
 Lint 报告：`app/build/reports/lint-results-debug.html`。
@@ -191,9 +208,3 @@ Lint 报告：`app/build/reports/lint-results-debug.html`。
 拍摄设置可开启三秒倒计时，再次点快门或返回可取消，切后台自动取消。倒计时期间锁定变焦和设置。轮廓开关已移入设置。安装文件为 `releases/PortraitCoach-0.8.0-build8.apk`。
 
 请真机验证：倒计时取消不拍照、后台不拍照、照片预览方向、系统相册打开，以及照片删除后的提示。构建和原有 34 项规则测试通过，本轮交互未做真机验收。
-
-
-
-
-
-

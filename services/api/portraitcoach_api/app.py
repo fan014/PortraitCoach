@@ -4,19 +4,23 @@ import re
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException
+from portraitcoach_worker.http_client import HttpFetchError
 
 from .config import Settings
 from .db import CandidateRow, Store, digest, new_id, now_epoch, timestamp
 from .errors import ApiError
+from .inspiration import InspirationService, PLATFORM_LABELS
 from .media import MediaStore, SignedTokens
 from .schemas import (
     CreateReference, ErrorBody, JobAccepted, JobStatus, MediaLink, PilotSession,
+    InspirationItem, InspirationSearchRequest, InspirationSearchResponse, InspirationSourceReport,
     ProviderList, Reference, Rights, SearchRequest, SearchResults,
 )
 from .search import SearchBackend, load_backend
@@ -41,9 +45,14 @@ async def run_worker(worker: Worker, stop: asyncio.Event):
             pass
 
 
-def create_app(settings: Settings | None = None, backend: SearchBackend | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    backend: SearchBackend | None = None,
+    inspiration: InspirationService | None = None,
+) -> FastAPI:
     settings = settings or Settings.from_env()
     backend = backend if backend is not None else load_backend(settings)
+    inspiration = inspiration or InspirationService()
     store = Store(settings)
     media = MediaStore(settings.media_dir)
     worker = Worker(store, backend, media)
@@ -143,6 +152,66 @@ def create_app(settings: Settings | None = None, backend: SearchBackend | None =
     @app.get("/v1/providers/capabilities", response_model=ProviderList, operation_id="getProviderCapabilities")
     def provider_capabilities(_subject: Annotated[str, Depends(owner)]):
         return ProviderList(items=backend.capabilities())
+
+    @app.post("/v1/inspiration/search", response_model=InspirationSearchResponse, operation_id="searchExternalInspiration")
+    def search_external_inspiration(
+        body: InspirationSearchRequest,
+        _subject: Annotated[str, Depends(owner)],
+    ):
+        result = inspiration.search(body.keyword, body.platforms)
+        now = now_epoch()
+        items: list[InspirationItem] = []
+        for raw in result.items:
+            preview_url = None
+            if raw.preview_url:
+                ticket = signed.encode("inspiration-preview", {"u": raw.preview_url, "exp": now + 1800})
+                preview_url = (
+                    f"{settings.public_base_url}/v1/inspiration/preview?ticket={quote(ticket, safe='')}"
+                )
+            items.append(InspirationItem(
+                id=raw.discovery_id,
+                platform=raw.platform,
+                platform_label=PLATFORM_LABELS.get(raw.platform, raw.platform),
+                title=raw.title,
+                source_url=raw.source_url,
+                preview_url=preview_url,
+                author=raw.author,
+                author_display=raw.author or "见原帖",
+                width=raw.width,
+                height=raw.height,
+            ))
+        sources = [
+            InspirationSourceReport(
+                platform=source.platform,
+                platform_label=PLATFORM_LABELS.get(source.platform, source.platform),
+                status=source.status,
+                result_count=len(source.items),
+                reason_code=source.reason_code,
+                cached=source.cached,
+            )
+            for source in result.sources
+        ]
+        return InspirationSearchResponse(
+            outcome=result.outcome, items=items, sources=sources, notice=result.notice,
+        )
+
+    @app.get("/v1/inspiration/preview", include_in_schema=False)
+    def inspiration_preview(ticket: Annotated[str, Query(max_length=4096)]):
+        data = signed.decode("inspiration-preview", ticket)
+        now = now_epoch()
+        if not data or not isinstance(data.get("u"), str) or not isinstance(data.get("exp"), int):
+            raise ApiError(404, "NOT_FOUND", "找不到该预览图。")
+        if data["exp"] <= now:
+            raise ApiError(410, "ASSET_EXPIRED", "预览图链接已过期，请重新搜索。")
+        try:
+            payload, mime = inspiration.fetch_preview(data["u"])
+        except HttpFetchError as exc:
+            logger.warning("inspiration preview failed kind=%s status=%s", exc.kind, exc.status)
+            raise ApiError(502, "INSPIRATION_PREVIEW_UNAVAILABLE", "预览图暂时不可用，请点按重试或打开原帖。") from exc
+        return Response(
+            content=payload, media_type=mime,
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+        )
 
     @app.post("/v1/search-jobs", status_code=202, response_model=JobAccepted, operation_id="createSearchJob")
     def submit_search(query: SearchRequest, key: IdempotencyKey, subject: Annotated[str, Depends(owner)],

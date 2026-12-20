@@ -10,7 +10,8 @@ import org.json.JSONObject
 import org.json.JSONArray
 
 data class RemoteCandidate(val source: String, val thumbnail: String?, val provider: String,
-    val location: String, val preview: Boolean, val link: Boolean, val process: Boolean)
+    val location: String, val preview: Boolean, val link: Boolean, val process: Boolean,
+    val author: String? = null)
 
 fun safeServiceUrl(value: String): URI {
     val uri = URI(value.trim())
@@ -163,7 +164,8 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
                     TravelCandidate(item.getString("image_id"), item.getString("title"), remote = RemoteCandidate(
                         item.getString("source_url"), item.optString("thumbnail_url").takeUnless { it.isBlank() || it == "null" },
                         item.getString("provider_id"), item.getString("location_match"), rights.optBoolean("preview_allowed"),
-                        rights.optBoolean("link_allowed"), rights.optString("status") == "verified" && rights.optBoolean("download_allowed") && rights.optBoolean("derivation_allowed")))
+                        rights.optBoolean("link_allowed"), rights.optString("status") == "verified" && rights.optBoolean("download_allowed") && rights.optBoolean("derivation_allowed"),
+                        item.optString("author").takeUnless { it.isBlank() || it == "null" }))
                 }
                 val old = groups[id]
                 groups[id] = TravelGroup(id, listOf(group.optString("place"), group.optString("scene")).filter { it.isNotBlank() && it != "null" }.joinToString(" · "),
@@ -179,6 +181,31 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
         if (op.has("job")) call("DELETE", "/v1/jobs/${encode(op.getString("job"))}", "cancel-${op.getString("key")}")
         checkpoint.put("operation", null)
     }
+
+    /**
+     * Public-index inspiration is relayed by our backend first. Only when that
+     * route is unavailable (old server / network failure) does the app fall
+     * back to the direct public-index client.
+     */
+    suspend fun inspiration(keyword: String): SocialInspirationResult {
+        require(keyword.isNotBlank()) { "请先输入地点或场景" }
+        return try {
+            val response = call("POST", "/v1/inspiration/search", body = JSONObject().put("keyword", keyword.trim().take(60)))
+            parseInspirationResponse(JSONObject(response.body))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: BusinessApiError) {
+            if (failure.status in setOf(404, 502, 503, 504)) directInspirationFallback(keyword) else throw failure
+        } catch (_: Exception) {
+            directInspirationFallback(keyword)
+        }
+    }
+
+    private suspend fun directInspirationFallback(keyword: String): SocialInspirationResult {
+        val direct = SocialInspirationClient().search(keyword)
+        return direct.copy(notices = listOf("后端灵感服务暂不可用，已回退直连公开索引") + direct.notices)
+    }
+
     suspend fun reference(candidate: TravelCandidate): String {
         require(candidate.remote?.process == true) { "当前图片仅可查看来源，不能生成轮廓" }
         val name = "reference-${candidate.id}"

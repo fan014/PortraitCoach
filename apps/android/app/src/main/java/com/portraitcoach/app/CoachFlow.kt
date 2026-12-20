@@ -1,6 +1,8 @@
 package com.portraitcoach.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,13 +27,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 @Composable
 fun CoachFlow(
     repositoryFactory: (DemoScenario) -> TravelSearchRepository = { DemoTravelSearchRepository(it) },
-    camera: @Composable (Int, String?, () -> Unit, () -> Unit) -> Unit,
+    camera: @Composable (Int, String?, ReferenceAttribution?, () -> Unit, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("business-search", android.content.Context.MODE_PRIVATE) }
     var live by rememberSaveable { mutableStateOf(true) }
     var remoteUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var remoteAttribution by remember { mutableStateOf<ReferenceAttribution?>(null) }
+    var remoteReturn by rememberSaveable { mutableStateOf("results") }
     var preparing by remember { mutableStateOf(false) }
+    var privateBusy by remember { mutableStateOf(false) }
+    var privateMessage by remember { mutableStateOf<String?>(null) }
+    val inspirationState = rememberExternalInspirationState()
     val scope = rememberCoroutineScope()
     var preparationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val repo = remember(prefs) {
@@ -75,8 +82,18 @@ fun CoachFlow(
     fun startCamera(index: Int) {
         screens.removeState("camera")
         remoteUri = null
+        remoteAttribution = null
         template = index
         route = "camera"
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            startCamera(0)
+            remoteUri = uri.toString()
+            remoteAttribution = ReferenceAttribution.localImport()
+            remoteReturn = "plan"
+            privateMessage = "正在本机读取文件中的照片并提取人物构图框架…"
+        }
     }
     fun openGallery() { galleryReturn = route; route = "gallery" }
     fun back() {
@@ -104,7 +121,9 @@ fun CoachFlow(
     }
     when (route) {
         "camera" -> screens.SaveableStateProvider("camera") {
-            camera(template, remoteUri, { openGallery() }, { if (remoteUri != null) route = "results" else back() })
+            camera(template, remoteUri, remoteAttribution, { openGallery() }, {
+                if (remoteUri != null) route = remoteReturn else back()
+            })
         }
         "gallery" -> PhotoGallery(backLabel = when (galleryReturn) {
             "camera" -> "拍摄"
@@ -125,12 +144,7 @@ fun CoachFlow(
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("下一站，想怎么拍？", style = MaterialTheme.typography.headlineMedium)
                     Text("写下每天的目的地与景点，再挑一个喜欢的构图。")
-                    DemoNotice(if (live) {
-                        "真实搜图 · 行程将发给已配置服务，地点与拍摄偏好可用于公开网页检索。"
-                    } else "模拟模式 · 本地练习构图，按行程分段展示前 14 组")
-                    if (BuildConfig.DEBUG) TextButton(onClick = { live = !live; result = null }) {
-                        Text(if (live) "开发调试 · 使用模拟数据" else "返回真实搜图")
-                    }
+                    DemoNotice("搜索参考图片默认使用外部灵感：后端代理公开图片索引并缓存/重试；结果为仅浏览的外部灵感，原帖链接始终保留。")
                     OutlinedTextField(value = itinerary, onValueChange = { itinerary = it; validation = null },
                         label = { Text("旅行计划") }, placeholder = { Text("第一天：乌镇西栅，河边全身照\n第二天：东栅巷道，半身人像") },
                         modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 8,
@@ -143,24 +157,49 @@ fun CoachFlow(
                             FilterChip(selected = style == option, onClick = { style = option }, label = { Text(option) })
                         }
                     }
-                    var scenariosOpen by remember { mutableStateOf(false) }
-                    if (!live) Box {
-                        TextButton(onClick = { scenariosOpen = true }) { Text("模拟状态：${DemoScenario.valueOf(scenarioName).label} ▾") }
-                        DropdownMenu(expanded = scenariosOpen, onDismissRequest = { scenariosOpen = false }) {
-                            DemoScenario.entries.forEach { option ->
-                                DropdownMenuItem(text = { Text(option.label) }, onClick = { scenarioName = option.name; scenariosOpen = false })
-                            }
-                        }
-                    }
                     Button(onClick = {
                         validation = itineraryError(itinerary)
                         if (validation == null) {
                             submittedText = itinerary.trim(); submittedStyle = style; submittedScenario = scenarioName
-                            if (live) repo.newSearch()
-                            result = null; attempt++; route = "results"
+                            val keyword = inspirationKeywordFromItinerary(itinerary)
+                            inspirationState.search(scope, keyword, forceEnable = true) { repo.inspiration(it) }
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text(if (!live) "查找参考构图 · 模拟" else "搜索参考图片") }
-                    if (live) WebInspiration(style)
+                    }, modifier = Modifier.fillMaxWidth()) { Text("搜索参考图片（外部灵感）") }
+                    ExternalInspirationPanel(
+                        state = inspirationState,
+                        privateBusy = privateBusy,
+                        privateMessage = privateMessage,
+                        searcher = { keyword -> repo.inspiration(keyword) },
+                    ) { item ->
+                        if (!privateBusy) {
+                            val preview = item.previewUrl
+                            if (preview == null) {
+                                privateMessage = "这条灵感没有可用的缩略图，请打开原帖查看"
+                            } else {
+                                privateBusy = true
+                                privateMessage = "正在把缩略图下载到本机缓存，准备私人参考…"
+                                scope.launch {
+                                    try {
+                                        val file = downloadReference(context, preview)
+                                        startCamera(0)
+                                        remoteUri = android.net.Uri.fromFile(file).toString()
+                                        remoteAttribution = item.referenceAttribution()
+                                        remoteReturn = "plan"
+                                        privateMessage = "已在本机准备私人参考，请在相机页确认轮廓；不会上传云端，也不进入公共模板库或离线包。"
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        privateMessage = failure.message ?: "私人参考准备失败，请稍后再试或打开原帖手动保存后从相册导入"
+                                    } finally {
+                                        privateBusy = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { filePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("从手机文件导入照片（仅本机）")
+                    }
                     OutlinedButton(onClick = { startCamera(0) }, modifier = Modifier.fillMaxWidth()) { Text("直接拍摄 / 从相机导入样图") }
                     Spacer(Modifier.height(16.dp))
                 }
@@ -202,6 +241,7 @@ fun CoachFlow(
                                             Text(candidate.remote?.let { "来源：${it.provider}\n${if (it.location == "matched") "地点匹配" else if (it.location == "unknown") "地点未核实" else "同类场景灵感"}\n${if(it.process) "允许本地轮廓" else "仅供浏览，不能生成轮廓"}" }
                                                 ?: "内置示意 · 本机练习，无外部图片", style = MaterialTheme.typography.bodySmall)
                                             candidate.remote?.let { remote ->
+                                                Text("作者：${remote.author ?: "见原帖"}", style = MaterialTheme.typography.bodySmall)
                                                 TextButton(enabled = remote.link, onClick = {
                                                     runCatching { safeServiceUrl(remote.source); context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(remote.source))) }
                                                         .onFailure { error = "来源链接暂不可打开" }
@@ -214,7 +254,10 @@ fun CoachFlow(
                                                     try {
                                                         val media = repo.reference(candidate)
                                                         val file = downloadReference(context, media)
-                                                        startCamera(0); remoteUri = android.net.Uri.fromFile(file).toString()
+                                                        startCamera(0)
+                                                        remoteUri = android.net.Uri.fromFile(file).toString()
+                                                        remoteAttribution = ReferenceAttribution.verifiedRemote(candidate.title, candidate.remote?.author, candidate.remote?.source)
+                                                        remoteReturn = "results"
                                                     } catch (e: CancellationException) { throw e }
                                                       catch (e: Exception) { error = e.message ?: "参考图片不可用，请换图" }
                                                     finally { preparing = false }

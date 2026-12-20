@@ -28,7 +28,7 @@ fun referenceShape(guide: PracticeGuide): PoseShape {
     val center = guide.template.center
     val h = guide.template.height
     fun p(x: Float, y: Float) = GuidePoint(center.x + x * h, center.y + (y - .5f) * h)
-    val pose = PoseShape(mapOf(
+    val neutral = mapOf(
         Joint.NOSE to p(0f, .09f),
         Joint.LEFT_SHOULDER to p(.11f, .23f), Joint.RIGHT_SHOULDER to p(-.11f, .23f),
         Joint.LEFT_ELBOW to p(.15f, .39f), Joint.RIGHT_ELBOW to p(-.15f, .39f),
@@ -36,7 +36,20 @@ fun referenceShape(guide: PracticeGuide): PoseShape {
         Joint.LEFT_HIP to p(.065f, .52f), Joint.RIGHT_HIP to p(-.065f, .52f),
         Joint.LEFT_KNEE to p(.075f, .72f), Joint.RIGHT_KNEE to p(-.075f, .72f),
         Joint.LEFT_ANKLE to p(.09f, .93f), Joint.RIGHT_ANKLE to p(-.09f, .93f),
-    ))
+    )
+    // Self-owned practice templates use distinct skeleton targets, not only prose.
+    val pose = PoseShape(when (guide.templateIndex) {
+        1 -> neutral + mapOf(
+            // "留白站姿": one hand rests near the waist, the other arm is relaxed.
+            Joint.LEFT_ELBOW to p(.21f, .40f), Joint.LEFT_WRIST to p(.06f, .58f),
+        )
+        2 -> neutral + mapOf(
+            // "环境人像": one hand on the hip, looking into the scene.
+            Joint.RIGHT_ELBOW to p(-.25f, .40f), Joint.RIGHT_WRIST to p(-.05f, .56f),
+            Joint.LEFT_ELBOW to p(.16f, .40f), Joint.LEFT_WRIST to p(.18f, .55f),
+        )
+        else -> neutral
+    })
     return if (guide.mirrored) pose.mirrored() else pose
 }
 

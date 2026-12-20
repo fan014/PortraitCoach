@@ -25,6 +25,9 @@
 | [07 乌镇完整案例](docs/07-wuzhen-walkthrough.md) | 出行准备到拍后导出的完整产品流程 |
 | [08 决策与资料](docs/08-decisions-and-sources.md) | 默认假设、待确认项、官方资料和研究边界 |
 | [目录说明](docs/09-repository-layout.md) | 后续工程目录及迁移说明 |
+| [15 社交素材预筛爬虫](docs/15-c-social-crawler.md) | 小红书/抖音公开索引、地点/姿势/画质过滤、人物门禁与 `link_only` 审核队列 |
+| [16 端侧姿势指导与外部灵感](docs/16-android-pose-guidance-and-inspiration.md) | 本地骨架/轮廓/实时动作提示、外部灵感开关与作者/原帖引用、本机私人参考 |
+| [17 后端灵感代理与多人框架](docs/17-inspiration-backend-and-multiperson.md) | 后端缓存/重试/预览代理、默认外部灵感搜索、手机文件导入、多人人物外沿框架 |
 
 ## 当前设计决策
 
@@ -38,6 +41,26 @@
 ## 项目目录
 
 主目录：`D:\Projects\PortraitCoach`。`apps/android` 提供 Android 原型，`services/sketch-api` 提供 Seedream 手绘转换网关，`services/api` 提供可在本机联调的内测业务接口。
+
+## 0.20 外部灵感后端代理、文件导入与多人框架
+
+- “搜索参考图片”默认改为外部灵感：Android 先从行程提取短关键词并调用业务后端 `POST /v1/inspiration/search`；后端负责查询变体、有限重试、短时缓存、上次成功结果回退和签名预览代理。旧图源不再是手机主路径。
+- 计划页新增“从手机文件导入照片（仅本机）”，系统文件选择器 → 端侧 ML Kit 骨架/人物外沿 → 私人参考，不上传、不入公共库或离线包。
+- 外部灵感和手机文件导入都复用并扩展了已有框架提取链路：`ReferenceImporter.analyze` → `PersonTracing.extractPeople(maxPeople=6)` → `FramingOverlay`；多人参考会叠加所有显著人物外沿，主人物仍做实时姿势比较（ML Kit Pose 无多人骨架 API）。
+- 手机当前连接的内测服务器需要重新部署 `services/api` + `services/worker` 才启用新代理接口；未部署时新 APK 自动回退直连公开索引（同样带重试与第二查询变体）。
+- 验证：Android 134 项测试通过，APK 0.20.0 / build 21 构建与 Lint 通过；Python API+worker `91 passed, 2 skipped`。真机文件选择器、多人叠加与相机效果仍待验收。详见 [17 · 后端灵感代理、手机文件导入与多人构图框架](docs/17-inspiration-backend-and-multiperson.md)。
+
+## 0.19 端侧姿势指导与外部灵感
+
+Android 0.19.0 / build 20 新增：
+
+- 本地骨架/轮廓不仅做叠加，还实时比较参考与镜头的腕、肘、踝、膝位置，给出“把手抬高/放低、脚向画面某侧移”等端侧动作提示；半身参考也能指导，构图稳定后姿势接近才进入就绪状态。
+- App 行程页新增“外部灵感（仅浏览）”：用户自行开启开关并搜索公开图片索引（小红书/抖音），卡片固定显示平台、作者或“见原帖”和“查看原帖”按钮。外部结果不会进入轮廓指导或离线包。
+- 外部灵感可逐张“存为私人参考”：仅下载缩略图到本机缓存，经相机确认页在端侧提取骨架后保存为私人参考；来源固定为 `SOCIAL_PRIVATE`，禁用云手绘、不进入公共模板库/离线包，离开相机时删除临时缓存。
+- 本地导入与社交私人参考不再默认允许云端手绘；来源/作者/原帖 URL/用途限制写入版本 5 参考 JSON，旧参考兼容读取。
+- 验证：130 项 Android 单元测试通过，`assembleDebug` 成功，`lintDebug` 无问题；worker 测试 `74 passed, 2 skipped`。真机相机/ML Kit 交互仍未验证。
+
+详见 [16 · Android 端侧姿势指导与外部灵感](docs/16-android-pose-guidance-and-inspiration.md)。
 
 ## 0.18 免登录内测
 
@@ -62,6 +85,7 @@ Android 调试包构建成功，112 项 JVM 测试通过。Lint 无错误，提�
 ## 开发与工作记录
 
 - [C 的行程搜索与图源](docs/10-c-week1-search.md) 和 [人像相关性筛选](docs/11-c-week2-relevance.md)
+- [C 的社交参考预筛爬虫](docs/15-c-social-crawler.md)：公开索引发现、解释性评分、可选画面人物检测；产物仅用于人工授权前筛选。
 
 - [D 第二周业务接口接入与进度检查](docs/11-android-week2-integration.md)
 
@@ -70,4 +94,3 @@ Android 调试包构建成功，112 项 JVM 测试通过。Lint 无错误，提�
 - [业务 API 启动与 C/D 联调](services/api/README.md)
 - [持续工作日志](docs/WORKLOG.md)
 - 使用已有 `D:\android-toolchain`：在项目根目录运行 `./scripts/android.ps1`，执行 Debug 构建与 Lint。
-

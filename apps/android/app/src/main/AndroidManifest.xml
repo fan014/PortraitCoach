@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <!-- Network is used for the explicit AI sketch action. -->
+    <!-- Network is used for explicit search, user-enabled external inspiration and configured AI sketch. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
@@ -12,5 +12,4 @@
         </activity>
     </application>
 </manifest>
-
 

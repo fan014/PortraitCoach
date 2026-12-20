@@ -1,0 +1,48 @@
+{
+  "name": "wuzhen-hangzhou-reference-screening",
+  "targets": [
+    {
+      "id": "wuzhen-xizha-river-full",
+      "day": 1,
+      "place": "乌镇",
+      "spot": "西栅",
+      "scene": "河边",
+      "shot": "full_body",
+      "poses": ["站立", "侧身"],
+      "styles": ["自然"]
+    },
+    {
+      "id": "hangzhou-broken-bridge-lookback",
+      "day": 2,
+      "place": "杭州",
+      "spot": "断桥",
+      "scene": "",
+      "shot": "full_body",
+      "poses": ["回眸", "侧身"],
+      "styles": ["自然"]
+    }
+  ],
+  "platforms": ["xiaohongshu", "douyin"],
+  "queries_per_platform": 3,
+  "max_pages": 1,
+  "page_size": 20,
+  "max_results_per_target": 12,
+  "min_width": 500,
+  "min_height": 600,
+  "portrait_only": true,
+  "min_score": 50,
+  "require_location": true,
+  "allow_similar_location": false,
+  "require_person": true,
+  "require_scene": false,
+  "require_pose": false,
+  "exclude_commercial": true,
+  "noise_filter": true,
+  "enrich_notes": true,
+  "max_note_images": 9,
+  "download_previews": true,
+  "person_detection": "auto",
+  "request_interval": 1.0,
+  "request_timeout": 20.0,
+  "max_seconds": 180.0
+}

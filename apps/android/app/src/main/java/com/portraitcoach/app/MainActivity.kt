@@ -61,8 +61,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBDEBD5), background = Color(0xFF101514), surface = Color(0xFF101514))) {
                 Surface(Modifier.fillMaxSize()) {
-                    CoachFlow { initialTemplate, remoteUri, onGallery, onBack ->
-                        CameraScreen(initialTemplate, remoteUri, onGallery, onBack)
+                    CoachFlow { initialTemplate, remoteUri, remoteAttribution, onGallery, onBack ->
+                        CameraScreen(initialTemplate, remoteUri, remoteAttribution, onGallery, onBack)
                     }
                 }
             }
@@ -70,7 +70,8 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CameraScreen(initialTemplate: Int, remoteUri: String?, onOpenGallery: () -> Unit, onBack: () -> Unit) {
+    private fun CameraScreen(initialTemplate: Int, remoteUri: String?, remoteAttribution: ReferenceAttribution?,
+                             onOpenGallery: () -> Unit, onBack: () -> Unit) {
         var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
         var message by remember { mutableStateOf("把人物放进轮廓，再轻轻调整机位") }
         var showOutline by remember { mutableStateOf(true) }
@@ -125,16 +126,28 @@ class MainActivity : ComponentActivity() {
         val importer = remember { ReferenceImporter(applicationContext) }
         val importScope = rememberCoroutineScope()
         var remoteFinished by rememberSaveable(remoteUri) { mutableStateOf(false) }
-        LaunchedEffect(remoteUri) {
+        LaunchedEffect(remoteUri, remoteAttribution) {
             if (remoteUri != null && !remoteFinished) {
                 importing = true
                 try {
                     val uri = android.net.Uri.parse(remoteUri)
-                    candidate = importer.analyze(uri); candidateUri = uri
-                    message = "网络参考图已就绪，请裁剪并确认轮廓"
+                    candidate = importer.analyze(uri, remoteAttribution ?: ReferenceAttribution.localImport()); candidateUri = uri
+                    message = when (candidate?.attribution?.origin) {
+                        ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机提取，请确认轮廓（不上传、不入公共库）"
+                        ReferenceOrigin.VERIFIED_REMOTE -> "已核验参考图已就绪，请裁剪并确认轮廓"
+                        else -> "参考图片已在本机就绪，请确认轮廓"
+                    }
                 } catch (e: CancellationException) { throw e }
                   catch (e: Exception) { message = e.message ?: "参考图片识别失败，请返回重选" }
                 finally { importing = false }
+            }
+        }
+        DisposableEffect(remoteUri) {
+            val value = remoteUri
+            onDispose {
+                if (value != null && value.startsWith("file:")) {
+                    runCatching { java.io.File(android.net.Uri.parse(value).path ?: return@runCatching).delete() }
+                }
             }
         }
         LaunchedEffect(Unit) { imported = importer.load() }
@@ -164,8 +177,13 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(automatic, templateIndex, mirrored, retry, permitted, zoomGeneration, activeReference) {
             val engine = AutoGuidance()
             while (automatic) {
-                autoCue = if (activeReference?.fullBody == false) AutoCue("按半身 / 坐姿轮廓手动对齐", false)
-                    else engine.update(observation, guide.template, mirrored, SystemClock.elapsedRealtime())
+                val now = SystemClock.elapsedRealtime()
+                autoCue = if (activeReference?.fullBody == false) {
+                    val observed = observation
+                    if (observed?.shape == null) AutoCue("按半身 / 坐姿轮廓对齐；双肩和腰部入画后会提示动作", false)
+                    else PoseGuidance.assess(referenceShape(guide), observed.shape).let { AutoCue(it.cue, it.matched) }
+                } else engine.update(observation, guide.template, mirrored, now,
+                    poseReference = referenceShape(guide))
                 delay(100)
             }
         }
@@ -388,11 +406,15 @@ class MainActivity : ComponentActivity() {
                     .verticalScroll(rememberScrollState())) {
                     Text(if (automatic) "● 智能构图" else "○ 手动练习", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary)
-                    Text(if (activeReference?.fullBody == false) "半身 / 坐姿参考 · 按轮廓手动对齐后拍摄" else if (automatic) autoCue.text else guide.cue, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (automatic) autoCue.text else guide.cue, style = MaterialTheme.typography.bodyMedium)
                     activeReference?.let { reference ->
                         val zoom = activeCamera?.cameraInfo?.zoomState?.value
                         Text(reference.lensAdvice(zoom?.minZoomRatio ?: 1f, zoom?.maxZoomRatio ?: 1f),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    guide.reference?.attribution?.let { attribution ->
+                        Text(attribution.displayLine(), style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFB7C6BE), maxLines = 2)
                     }
                 }
             }
@@ -421,14 +443,19 @@ class MainActivity : ComponentActivity() {
                         stageName = GuideStage.COMPOSITION.name; showOutline = true
                         candidate = null; candidateUri = null
                         remoteFinished = true
-                        message = if(chosen.aiGenerated) "AI 手绘结构已应用" else "本地轮廓已应用"
+                        message = when {
+                            chosen.attribution.origin == ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机应用；不上传，不进入公共库或离线包"
+                            chosen.aiGenerated -> "AI 手绘结构已应用"
+                            chosen.attribution.isPrivate -> "本地轮廓已应用；图片未上传云端"
+                            else -> "本地轮廓已应用"
+                        }
                     } catch (cancelled: CancellationException) { throw cancelled }
                       catch (_: Exception) { referenceSaveError = "保存参考动作失败，请重试" }
                     finally { importing = false }
                 }
             }, onCancel = { candidate = null; candidateUri = null; remoteFinished = true; message = "已取消导入，保留原模板" },
             error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it },
-            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true }, allowCloud=candidateUri?.toString() != remoteUri)
+            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true }, allowCloud=candidate!!.attribution.cloudUploadAllowed)
         if(aiSettingsOpen) AiSketchSettings(aiConfig,onSave={ next ->
             aiConfig=next; aiPrefs.edit().putString("endpoint",next.endpoint).apply(); aiSettingsOpen=false
         },onClose={ aiSettingsOpen=false })
@@ -454,6 +481,12 @@ class MainActivity : ComponentActivity() {
                     OutlineControls(appearance,{ appearance=it })
                     if (activeReference != null && activeReference.personLines.none { !it.detail })
                         Text("当前为旧版近似轮廓，重新导入样图可提取衣服外沿。",style=MaterialTheme.typography.bodySmall)
+                    guide.reference?.attribution?.let { attribution ->
+                        Text(attribution.displayLine(), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary)
+                        if (attribution.origin == ReferenceOrigin.SOCIAL_PRIVATE)
+                            Text("这张私人参考只在本机处理：不上传云端，不进入公共模板库，不打包离线。", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (!automatic) TextButton(onClick = { updateGuide(guide.advance()) }) { Text("下一步动作提示") }
                     TextButton(onClick = { chooseReference() }, enabled = !importing) { Text("导入拍照样图") }
                     TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("配置 Seedream 手绘接口") }
@@ -463,9 +496,6 @@ class MainActivity : ComponentActivity() {
             }, confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("完成") } })
     }
 }
-
-
-
 
 
 

@@ -391,6 +391,24 @@ paths:
                       status_token: { type: string }
                       status_token_expires_at: { type: string, format: date-time }
         default: { $ref: '#/components/responses/Error' }
+  /v1/inspiration/search:
+    post:
+      operationId: searchExternalInspiration
+      summary: 通过业务后端检索公开社交灵感
+      description: >
+        服务端代理访问公开图片索引，提供短查询变体、有限重试和短时缓存，返回带来源、作者或“见原帖”回退、
+        原帖链接与受签名保护的审核缩略图地址。结果仅作外部灵感，review_only=true、training_allowed=false，
+        不进入轮廓指导、公共模板库或离线包。需要匿名安装会话。
+      x-status: implemented
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/InspirationSearchRequest' } } }
+      responses:
+        '200':
+          description: 检索结果（各平台状态在 sources 中独立报告）
+          content: { application/json: { schema: { $ref: '#/components/schemas/InspirationSearchResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     SessionBearer: { type: http, scheme: bearer, description: 受限内测会话令牌。账号删除状态令牌仅可读取对应清理任务 }
@@ -744,3 +762,49 @@ components:
         satisfied: { type: boolean }
         helpful: { type: boolean }
         reason: { type: string, minLength: 1, maxLength: 500 }
+    InspirationSearchRequest:
+      type: object
+      required: [keyword]
+      properties:
+        keyword: { type: string, minLength: 1, maxLength: 60 }
+        platforms:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          default: [xiaohongshu, douyin]
+          items: { type: string, enum: [xiaohongshu, douyin] }
+    InspirationItem:
+      type: object
+      required: [id, platform, platform_label, title, source_url, author_display, review_only, training_allowed]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 128 }
+        platform: { type: string, enum: [xiaohongshu, douyin] }
+        platform_label: { type: string }
+        title: { type: string, maxLength: 200 }
+        source_url: { type: string, format: uri, pattern: '^https://' }
+        preview_url: { type: [string, 'null'], maxLength: 4096 }
+        author: { type: [string, 'null'], maxLength: 200 }
+        author_display: { type: string, maxLength: 200 }
+        width: { type: [integer, 'null'], minimum: 1 }
+        height: { type: [integer, 'null'], minimum: 1 }
+        review_only: { const: true }
+        training_allowed: { const: false }
+    InspirationSourceReport:
+      type: object
+      required: [platform, platform_label, status, result_count, cached]
+      properties:
+        platform: { type: string, enum: [xiaohongshu, douyin] }
+        platform_label: { type: string }
+        status: { type: string, enum: [ok, partial, empty, disabled, timeout, rate_limited, error] }
+        result_count: { type: integer, minimum: 0 }
+        reason_code: { type: [string, 'null'] }
+        cached: { type: boolean }
+    InspirationSearchResponse:
+      type: object
+      required: [outcome, items, sources]
+      properties:
+        outcome: { type: string, enum: [full, partial, empty, failed] }
+        items: { type: array, maxItems: 60, items: { $ref: '#/components/schemas/InspirationItem' } }
+        sources: { type: array, maxItems: 4, items: { $ref: '#/components/schemas/InspirationSourceReport' } }
+        notice: { type: [string, 'null'] }

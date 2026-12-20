@@ -45,27 +45,35 @@ class PoseAnalyzer(private val preview: PreviewView, private val executor: Execu
                 .addOnSuccessListener(executor) { pose ->
                     if (!closed) {
                         try {
-                            val required = listOf(PoseLandmark.NOSE, PoseLandmark.LEFT_SHOULDER,
-                                PoseLandmark.RIGHT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.RIGHT_HIP,
-                                PoseLandmark.LEFT_ANKLE, PoseLandmark.RIGHT_ANKLE)
+                            val coreLandmarks = listOf(PoseLandmark.NOSE, PoseLandmark.LEFT_SHOULDER,
+                                PoseLandmark.RIGHT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.RIGHT_HIP)
                                 .mapNotNull { pose.getPoseLandmark(it) }
-                            if (required.size != 7) {
+                            if (coreLandmarks.size != 5) {
                                 result(PoseObservation(timestamp, null, 0f))
                             } else {
-                                val points = required.map { landmark ->
+                                fun toGuide(landmark: com.google.mlkit.vision.pose.PoseLandmark): GuidePoint {
                                     val raw = uprightToBuffer(landmark.position.x, landmark.position.y,
                                         frame.width, frame.height, frame.imageInfo.rotationDegrees)
                                     val coordinates = floatArrayOf(raw.x, raw.y)
                                     transform.mapPoints(coordinates)
-                                    GuidePoint(coordinates[0] / width, coordinates[1] / height)
+                                    return GuidePoint(coordinates[0] / width, coordinates[1] / height)
                                 }
-                                // Full-body estimate from visible nose/ankles, with modest head/foot padding.
-                                val top = points.minOf { it.y }
-                                val bottom = points.maxOf { it.y }
+                                val corePoints = coreLandmarks.map(::toGuide)
+                                val ankleLandmarks = listOfNotNull(
+                                    pose.getPoseLandmark(PoseLandmark.LEFT_ANKLE),
+                                    pose.getPoseLandmark(PoseLandmark.RIGHT_ANKLE),
+                                )
+                                // Ankles are optional so half-body/seated references can still get
+                                // action guidance. The composition box only extends to the feet
+                                // when both ankles are actually visible.
+                                val framingPoints = if (ankleLandmarks.size == 2)
+                                    corePoints + ankleLandmarks.map(::toGuide) else corePoints
+                                val top = framingPoints.minOf { it.y }
+                                val bottom = framingPoints.maxOf { it.y }
                                 val padding = (bottom - top) * .07f
-                                val box = SubjectBox(points.minOf { it.x }, top - padding,
-                                    points.maxOf { it.x }, bottom + padding * .4f)
-                                val confidence = required.minOf { it.inFrameLikelihood }
+                                val box = SubjectBox(framingPoints.minOf { it.x }, top - padding,
+                                    framingPoints.maxOf { it.x }, bottom + padding * .4f)
+                                val confidence = coreLandmarks.minOf { it.inFrameLikelihood }
                                 val ids = mapOf(
                                     Joint.NOSE to PoseLandmark.NOSE,
                                     Joint.LEFT_EYE to PoseLandmark.LEFT_EYE, Joint.RIGHT_EYE to PoseLandmark.RIGHT_EYE,
@@ -79,15 +87,11 @@ class PoseAnalyzer(private val preview: PreviewView, private val executor: Execu
                                 val joints = ids.mapNotNull { (joint, id) ->
                                     val landmark = pose.getPoseLandmark(id) ?: return@mapNotNull null
                                     if (!landmark.inFrameLikelihood.isFinite() || landmark.inFrameLikelihood < .6f) return@mapNotNull null
-                                    val raw = uprightToBuffer(landmark.position.x, landmark.position.y,
-                                        frame.width, frame.height, frame.imageInfo.rotationDegrees)
-                                    val coordinates = floatArrayOf(raw.x, raw.y)
-                                    transform.mapPoints(coordinates)
-                                    val point = GuidePoint(coordinates[0] / width, coordinates[1] / height)
+                                    val point = toGuide(landmark)
                                     if (point.x !in 0f..1f || point.y !in 0f..1f) null else joint to point
                                 }.toMap()
                                 result(PoseObservation(timestamp, box, confidence,
-                                    if (confidence >= .6f) points else emptyList(), shape = PoseShape(joints)))
+                                    if (confidence >= .6f) corePoints else emptyList(), shape = PoseShape(joints)))
                             }
                         } catch (_: Exception) {
                             result(PoseObservation(timestamp, null, 0f, error = true))

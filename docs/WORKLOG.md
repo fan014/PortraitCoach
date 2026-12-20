@@ -259,3 +259,37 @@
 - Android 版本 0.16.0 / build 16。最终 assembleDebug、74 项单元测试、lintDebug 通过；11 项新增测试含标准 Socket 实际 HTTP 回路。Lint 0 errors、1 warning，为持久幂等记录同步 commit 的性能建议。临时英文路径映射已清理。
 - 远端 fetch 连接重置，本地仍未发现业务 API 和采集服务；没有预发地址和真实图源凭据，ADB 无连接设备。因此第二周 Android 客户端代码就绪，第二周联合真机验收仍待 A/C 服务和 B/D 真机联调，不能标为全项目第二周完成。
 - 新增 `docs/11-android-week2-integration.md`，说明配置、测试、恢复语义、交接和后续推送方式。仅建立本地提交与分支，未推送。
+
+## 2026-12-20 · C 社交参考素材预筛爬虫（小红书/抖音公开索引）
+
+- 用户要求写爬虫，在小红书、抖音等平台按特定照片的地点和姿势筛选、抓取参考素材。本轮在 `services/worker/portraitcoach_worker/social_crawler/` 实现独立预筛管线，不修改 A 的业务 API 契约。
+- 发现层采用 360 公开图片索引 `image.so.com/j`，按目标地点和景别生成 3 条短查询；链接规范化后只保留所选平台域名。小红书可选读取公开 `/explore/{id}` 的 `window.__INITIAL_STATE__`，解析正文、作者、互动字段与多图；失效/登录跳转时回退索引元数据。抖音本轮只用索引元数据，不解析视频正文、不抽帧。
+- 过滤层支持地点/景点别名、场景、全身/半身、20 组姿势同义词、人像线索、尺寸、竖图、噪声/安全词、商业词和最低分；输出逐项评分依据。所有候选均为 `rights.status=link_only`、`training_eligible=false`，只下载小尺寸审核缩略图，不下载完整原图或进入训练目录。
+- 实测发现公开索引 `site:` 过滤加入过多词后面临召回骤降：带“站立/河边/自然”的长查询常被过滤成 0；改为短查询并用姿势/场景词做后置评分。索引波动和平台无结果时如实记 `empty/partial`，无自动重试、账号轮换或访问控制绕过。
+- 新增可选 `person_detection`：在审核缩略图上运行 torchvision `ssdlite320_mobilenet_v3_large` COCO 人物检测，默认关闭，`auto` 不可用时回退纯文本，`required` 时缺检测则拒绝。真实运行中用它拦掉了“标题写拍照、画面其实是游船风景/断桥雪景”的误报；它只判断画面是否有人，不识别姿势。
+- 真实运行 1（两目标示例配置，严格具体景点 + 人物检测）：52 原始命中、7 候选、45 拒绝、9 张审核缩略图、33.53s；小红书 `ok` 7 候选，抖音 `empty` 0 候选（多为乌镇城市级内容，不冒充西栅实拍）；杭州断桥组 0 候选。小红书笔记展开尝试 5 次、成功 0 次（公开页大多 404）。
+- 真实运行 2（放宽为允许 `similar_scene` + 人物检测）：小红书 7 候选（均 matched），抖音 2 候选（均 similar_scene、有人物），审核缩略图 13 张，30.0s；两来源均 `ok`，证明两平台链路均可用，但抖音 2 条只算同类场景灵感。
+- 新增 8 项离线测试，覆盖查询、360 解析、小红书 JS 状态解析、过滤/权利、笔记展开/失效回退、单源 429、人物门禁、CLI dry-run；全量 worker 测试 `74 passed, 2 skipped`。未接入 Android 真机、未导入业务 API `references`、未生成任何可训练数据集。
+- 文档：[15 · C 社交预筛爬虫](15-c-social-crawler.md)；示例配置：`services/worker/examples/social-crawl.wuzhen-hangzhou.json`。
+
+## 2026-12-20 · Android 0.19.0：端侧姿势指导、外部灵感与私人参考
+
+- 自有模板和本机导入沿用端侧 ML Kit 骨架/人物外沿提取与 FramingOverlay 叠层；新增 `PoseGuidance` 将参考和实时骨架转换到躯干局部坐标，比较左右手腕/手肘/脚踝/膝盖并输出方向性动作提示。`AutoGuidance` 构图稳定后还需姿势接近才进入就绪；PoseAnalyzer 将脚踝改为可选，以支持半身/坐姿参考。
+- `ReferenceAttribution` 区分 `PRACTICE / LOCAL_IMPORT / SOCIAL_PRIVATE / VERIFIED_REMOTE`，随 `ImportedReference` 持久化到参考 JSON 版本 5（兼容 1–4）。本地导入与社交私人参考默认 `cloudUploadAllowed=false`，不能进公共模板库/离线包；只有已核验远程参考可按用户显式操作调用云手绘。旧版默认允许本地导入上云的行为被收紧。
+- 行程页将旧浏览器入口替换为“外部灵感（仅浏览）”：开关默认关闭并持久化，仅在用户点击搜索时向公开图片索引发短查询（小红书/抖音）；卡片固定显示来源、作者或“见原帖”以及“查看原帖”，不构造 `TravelCandidate`，没有生成轮廓/直接指导入口。
+- 新增“存为私人参考”：先下载白名单缩略图到 App 私有缓存，再进相机确认页做端侧骨架/外沿提取；用户点击应用后才保存为 `SOCIAL_PRIVATE`，并保留平台/作者/标题/原帖 URL。该类参考禁用云手绘，不进入公共模板库/离线包；离开相机时删除临时缩略图。
+- `scripts/android.ps1` 支持仓库内 `.local-toolchain`（Gradle 8.11.1 + SDK 35 + 已有 JDK 21）并保留 `D:\android-toolchain` 回退；本地补齐 SDK/构建工具后真实完成 Android 构建。
+- 验证：Android 16 个测试类 130 项全通过（新增 PoseGuidanceTest 9 项、SocialInspirationTest 4 项，扩充 AutoGuidance/ImportedReference 权限与未就绪测试）；`assembleDebug` 成功；`lintDebug` 输出 `No issues found`。worker 回归 74 passed、2 skipped。
+- 社交爬虫产物增加 `author_display`（索引无作者时为“见原帖”），审核页和 CSV 显式显示作者回退；仍未生成可训练数据集，也未接业务 API `references`。APK 0.19.0 / build 20 交付 `releases/PortraitCoach-0.19.0-build20.apk`（SHA-256 `3591FB2C107B14138EE47A2EC377E2B585ACA6E11C1856D56DD6E6BBFE9970B4`）；无连接真机，不宣称真机 UI、相机姿态精度、发热或延迟验收通过。
+- 文档：[16 · Android 端侧姿势指导与外部灵感](16-android-pose-guidance-and-inspiration.md)。
+
+## 2026-12-20 · 0.20.0：外部灵感后端代理、默认外部搜索、文件导入与多人框架
+
+- 新增 `services/api/portraitcoach_api/inspiration.py` 与 `POST /v1/inspiration/search`、签名 `GET /v1/inspiration/preview`：复用 worker 公开索引解析，提供两档短查询变体、超时/429/5xx 一次退避重试、10 分钟成功缓存、约 3 分钟空结果缓存、1 小时上次成功回退（`STALE_CACHE`）与 25 秒失败缓存；串行限速 0.6s、单请求 7s、总预算 14s。失败平台独立报告，403 不重试；不使用账号/Cookie/代理绕过。
+- 本机真实索引：`乌镇西栅 全身` 首次 1.56s 返回 34 条（小红书 25、抖音 9），缓存命中 0.000s；预览代理返回 12,117 字节 JPEG。TestClient 端到端验证新接口 200 + 34 条 + 签名预览 200；`services/api/tests/test_inspiration.py` 新增 5 项测试，API 全套 17 passed。
+- Android 0.20：计划页主按钮改为“搜索参考图片（外部灵感）”，从行程提取短关键词，优先 `BusinessSearchRepository.inspiration()` 调后端，旧服务器 404/5xx/网络异常才回退增强后的直连客户端（两查询变体、两次尝试、明确错误、失败保留上次结果）。外部灵感全新安装默认开启、可关闭，主按钮会自动开启。
+- 新增“从手机文件导入照片（仅本机）”：`OpenDocument image/*` → 相机确认页 → 端侧 ML Kit → 私人参考；不修改用户文件、不上传。新增 `ExternalInspirationState` 统一管理开关/关键词/加载/错误/取消。
+- 找到原框架提取实现：`ReferenceImporter.analyze`（ML Kit PoseDetection + Selfie Segmentation）→ `PersonTracing.extract` → `ImportedReference.personLines` → `FramingOverlay.targetOutline()`；已将 `PersonTracing` 扩展为 `extractPeople(maxPeople=6)`，先取姿态锚定主人物，再取其他显著 mask 连通域，忽略小噪点；`ReferenceImporter` 保存所有显著人物外沿，相机叠加全部人物框架。ML Kit pose 库仅单个 PoseDetectorOptions，无多人骨架 API，实时姿势比较仍只对主人物生效。
+- 契约新增 InspirationSearchRequest/Item/SourceReport/SearchResponse 与 `/v1/inspiration/search`；`InspirationService` 复用 worker 包，Dockerfile 已复制两包。**线上 60.205.244.91 尚未重新部署**，需在 infra/pilot 执行 `docker compose up -d --build`（或重启本地 start-search-api.ps1）后手机才走后端代理；未部署时 APK 自动回退直连。
+- 验证：Android 16 个测试类 134 项全通过（新增后端响应解析、行程关键词、后端 repository 调用、多人 mask 框架测试）；`assembleDebug` 成功、`lintDebug` 无问题；Python API+worker `91 passed, 2 skipped`。APK 0.20.0 / build 21：`releases/PortraitCoach-0.20.0-build21.apk`，SHA-256 `93CA1FA1704AE4749A4F67B28855474AB6508AD2B67617262211D14ABD7650E7`（114,602,931 字节）。无连接真机，文件选择器/多人轮廓真机效果未验收。
+- 文档：[17 · 外部灵感后端代理、手机文件导入与多人构图框架](17-inspiration-backend-and-multiperson.md)。

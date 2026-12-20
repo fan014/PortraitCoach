@@ -32,7 +32,8 @@ class AutoGuidance {
     private var alignedSince: Long? = null
     private var previous: SubjectBox? = null
 
-    fun update(observation: PoseObservation?, template: CompositionTemplate, mirror: Boolean, now: Long): AutoCue {
+    fun update(observation: PoseObservation?, template: CompositionTemplate, mirror: Boolean, now: Long,
+               poseReference: PoseShape? = null): AutoCue {
         val box = observation?.box
         fun reset(text: String): AutoCue {
             candidate = ""
@@ -48,6 +49,14 @@ class AutoGuidance {
         if (box == null) return reset("寻找人物，请让头部和双脚入画")
         if (!box.valid || !observation.confidence.isFinite() || observation.confidence < .6f)
             return reset("人物被遮挡或不够清楚，请让头部和双脚入画")
+        val poseCheck = poseReference?.let { PoseGuidance.assess(it, observation.shape) }
+        if (poseCheck?.missing == true) {
+            alignedSince = null
+            candidate = ""
+            shown = AutoCue(poseCheck.cue)
+            shownAt = now
+            return shown
+        }
         val old = previous
         previous = box
         if (old != null && (abs(old.x - box.x) > .20f || abs(old.y - box.y) > .20f)) {
@@ -72,6 +81,10 @@ class AutoGuidance {
         if (next.isEmpty()) {
             candidate = ""
             if (alignedSince == null) alignedSince = now
+            if (poseCheck != null && now - alignedSince!! >= 800) {
+                shown = if (poseCheck.matched) AutoCue("构图已稳定 · ${poseCheck.cue}", true) else AutoCue(poseCheck.cue, false)
+                return shown
+            }
             val poseCue = if (template.checkNeutralArms) neutralArmCue(observation.shape) else template.pose
             shown = if (now - alignedSince!! >= 800) AutoCue("构图已稳定 · $poseCue", true)
                     else AutoCue("构图接近了，请保持片刻")

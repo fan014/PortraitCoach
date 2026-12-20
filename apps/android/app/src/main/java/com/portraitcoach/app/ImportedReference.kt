@@ -9,7 +9,8 @@ data class SceneLine(val points: List<GuidePoint>, val depth: SceneDepth) {
 
 data class ImportedReference(val shape: PoseShape, val aspectRatio: Float,
                              val scenery: List<SceneLine> = emptyList(),
-                             val personLines: List<PersonLine> = emptyList(), val aiGenerated: Boolean = false) {
+                             val personLines: List<PersonLine> = emptyList(), val aiGenerated: Boolean = false,
+                             val attribution: ReferenceAttribution = ReferenceAttribution.localImport()) {
     init {
         require(aspectRatio.isFinite() && aspectRatio in .1f..10f) { "图片比例不适合用作样图" }
         val required = setOf(Joint.NOSE, Joint.LEFT_SHOULDER, Joint.RIGHT_SHOULDER, Joint.LEFT_HIP, Joint.RIGHT_HIP)
