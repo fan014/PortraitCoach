@@ -77,8 +77,6 @@ fun FramingOverlay(modifier: Modifier, guide: PracticeGuide, observation: PoseOb
                    displayPose: DisplayPose? = null, appearance: OutlineAppearance = OutlineAppearance()) {
     Canvas(modifier) {
         val actual = if (automatic) displayPose?.shape else null
-        val targetParts = personContour(referenceShape(guide), size.width, size.height)
-        val target = targetParts.first.asComposePath()
         val detected = actual?.let { personContour(it, size.width, size.height) }
         val effect = when(appearance.style) {
             OutlineStyle.DASHED -> PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(),4.dp.toPx()))
@@ -102,39 +100,43 @@ fun FramingOverlay(modifier: Modifier, guide: PracticeGuide, observation: PoseOb
             }
             if(closed) close()
         }
-        guide.reference?.scenery?.forEach { line ->
-            val path = Path()
-            line.points.forEachIndexed { i, original ->
-                val p = if (guide.mirrored) original.mirrored() else original
-                if (i == 0) path.moveTo(p.x*size.width,p.y*size.height)
-                else path.lineTo(p.x*size.width,p.y*size.height)
-            }
-            fun sceneryOutline() {
-                if(line.depth==SceneDepth.BODY_DETAIL) ink(path,true) else {
-                    drawPath(path,Color(0xFF17201C).copy(alpha=appearance.opacity),style=Stroke(3.dp.toPx()))
-                    drawPath(path,(if(line.depth == SceneDepth.FOREGROUND) Color(0xFFFFDDA6) else Color(0xFFBAD9EF)).copy(alpha=appearance.opacity),style=Stroke(1.5.dp.toPx()))
+        guide.reference?.let { reference ->
+            val targetParts = personContour(referenceShape(guide), size.width, size.height)
+            val target = targetParts.first.asComposePath()
+            reference.scenery.forEach { line ->
+                val path = Path()
+                line.points.forEachIndexed { i, original ->
+                    val p = if (guide.mirrored) original.mirrored() else original
+                    if (i == 0) path.moveTo(p.x*size.width,p.y*size.height)
+                    else path.lineTo(p.x*size.width,p.y*size.height)
+                }
+                fun sceneryOutline() {
+                    if(line.depth==SceneDepth.BODY_DETAIL) ink(path,true) else {
+                        drawPath(path,Color(0xFF17201C).copy(alpha=appearance.opacity),style=Stroke(3.dp.toPx()))
+                        drawPath(path,(if(line.depth == SceneDepth.FOREGROUND) Color(0xFFFFDDA6) else Color(0xFFBAD9EF)).copy(alpha=appearance.opacity),style=Stroke(1.5.dp.toPx()))
+                    }
+                }
+                clipPath(targetParts.second.asComposePath(),ClipOp.Difference) {
+                    if (detected != null) clipPath(detected.second.asComposePath(),ClipOp.Difference) { sceneryOutline() }
+                    else sceneryOutline()
                 }
             }
-            clipPath(targetParts.second.asComposePath(),ClipOp.Difference) {
-                if (detected != null) clipPath(detected.second.asComposePath(),ClipOp.Difference) { sceneryOutline() }
-                else sceneryOutline()
-            }
-        }
-        fun targetOutline() {
-            val traced=guide.reference?.personLines.orEmpty()
-            if(traced.any { !it.detail }) {
-                traced.forEach { line ->
-                    val path=linePath(line.points,line.closed)
-                    if(line.detail) clipPath(targetParts.second.asComposePath(),ClipOp.Difference) { ink(path,true) }
-                    else ink(path)
+            fun targetOutline() {
+                val traced=reference.personLines
+                if(traced.any { !it.detail }) {
+                    traced.forEach { line ->
+                        val path=linePath(line.points,line.closed)
+                        if(line.detail) clipPath(targetParts.second.asComposePath(),ClipOp.Difference) { ink(path,true) }
+                        else ink(path)
+                    }
+                } else clipPath(targetParts.second.asComposePath(), ClipOp.Difference) {
+                    ink(target)
                 }
-            } else clipPath(targetParts.second.asComposePath(), ClipOp.Difference) {
-                ink(target)
             }
+            // Keep the real face clear even when the reference pose is elsewhere in the frame.
+            if (detected != null) clipPath(detected.second.asComposePath(), ClipOp.Difference) { targetOutline() }
+            else targetOutline()
         }
-        // Keep the real face clear even when the reference pose is elsewhere in the frame.
-        if (detected != null) clipPath(detected.second.asComposePath(), ClipOp.Difference) { targetOutline() }
-        else targetOutline()
         // A second skeleton-generated body would obscure the accurate imported silhouette.
         if (guide.reference == null) detected?.let { (outline, face) ->
             clipPath(face.asComposePath(), ClipOp.Difference) {
