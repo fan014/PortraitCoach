@@ -23,7 +23,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -41,7 +41,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.layout.onSizeChanged
@@ -59,10 +61,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFBDEBD5), background = Color(0xFF101514), surface = Color(0xFF101514))) {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFFB2EDD5),
+                background = Color(0xFF101413),
+                surface = Color(0xFF101413),
+            )) {
                 Surface(Modifier.fillMaxSize()) {
-                    CoachFlow { initialTemplate, remoteUri, remoteAttribution, onGallery, onBack ->
-                        CameraScreen(initialTemplate, remoteUri, remoteAttribution, onGallery, onBack)
+                    CoachFlow(onExit = ::finish) { remoteUri, remoteAttribution, onGallery, onInspiration, onBack ->
+                        CameraScreen(remoteUri, remoteAttribution, onGallery, onInspiration, onBack)
                     }
                 }
             }
@@ -70,10 +76,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CameraScreen(initialTemplate: Int, remoteUri: String?, remoteAttribution: ReferenceAttribution?,
-                             onOpenGallery: () -> Unit, onBack: () -> Unit) {
+    private fun CameraScreen(remoteUri: String?, remoteAttribution: ReferenceAttribution?,
+                             onOpenGallery: () -> Unit, onOpenInspiration: () -> Unit, onBack: () -> Unit) {
         var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
-        var message by remember { mutableStateOf("把人物放进轮廓，再轻轻调整机位") }
+        var message by remember { mutableStateOf("点按画面对焦 · 原图不含辅助框") }
         var showOutline by remember { mutableStateOf(true) }
         val outlinePrefs=remember { getSharedPreferences("outline-appearance",MODE_PRIVATE) }
         var appearance by remember { mutableStateOf(OutlineAppearance(
@@ -96,7 +102,6 @@ class MainActivity : ComponentActivity() {
         val aiPrefs=remember { getSharedPreferences("ai-sketch",MODE_PRIVATE) }
         var aiConfig by remember { mutableStateOf(AiSketchConfig(aiPrefs.getString("endpoint","").orEmpty())) }
         var aiSettingsOpen by remember { mutableStateOf(false) }
-        var templateMenu by remember { mutableStateOf(false) }
         var frameClock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
         LaunchedEffect(Unit) {
             while (true) { frameClock = SystemClock.elapsedRealtime(); displayPose = displayFilter.sample(frameClock); delay(50) }
@@ -113,7 +118,7 @@ class MainActivity : ComponentActivity() {
         var observation by remember { mutableStateOf<PoseObservation?>(null) }
         var zoomGeneration by remember { mutableIntStateOf(0) }
         var autoCue by remember { mutableStateOf(AutoCue("正在启动人体检测…")) }
-        var templateIndex by rememberSaveable { mutableIntStateOf(initialTemplate) }
+        var templateIndex by rememberSaveable { mutableIntStateOf(0) }
         var mirrored by rememberSaveable { mutableStateOf(false) }
         var stageName by rememberSaveable { mutableStateOf(GuideStage.COMPOSITION.name) }
         var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -142,14 +147,6 @@ class MainActivity : ComponentActivity() {
                 finally { importing = false }
             }
         }
-        DisposableEffect(remoteUri) {
-            val value = remoteUri
-            onDispose {
-                if (value != null && value.startsWith("file:")) {
-                    runCatching { java.io.File(android.net.Uri.parse(value).path ?: return@runCatching).delete() }
-                }
-            }
-        }
         LaunchedEffect(Unit) { imported = importer.load() }
         val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
@@ -166,8 +163,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun chooseReference() {
-            templateMenu = false
-            settingsOpen = false
             pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
         val activeReference = if (useImported) imported?.let {
@@ -331,31 +326,19 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(enabled = countdown == 0) {
             if (!saving && !importing && candidate == null) onBack()
         }
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, enabled = !saving && countdown == 0 && !importing) { Text("返回") }
-                Column(Modifier.weight(1f)) {
-                    Text("拍照搭子", style = MaterialTheme.typography.titleLarge)
-                    Text("PORTRAIT COACH  ·  ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF8A9A92))
-                }
-                Box {
-                    TextButton(onClick = { templateMenu = true }, enabled = !saving && countdown == 0 && !importing) { Text(guide.template.title + " ▾") }
-                    DropdownMenu(expanded = templateMenu, onDismissRequest = { templateMenu = false }) {
-                        DropdownMenuItem(text = { Text("＋ 导入样图") }, onClick = { chooseReference() }, enabled = !importing)
-                        if (imported != null) DropdownMenuItem(text = { Text("我的样图") }, onClick = {
-                            useImported = true; mirrored = false; stageName = GuideStage.COMPOSITION.name; templateMenu = false
-                        })
-                        practiceTemplates.forEachIndexed { index, template ->
-                            DropdownMenuItem(text = { Text(template.title) }, onClick = {
-                                useImported = false; updateGuide(guide.select(index)); templateMenu = false
-                            })
-                        }
-                    }
+        val cameraActionsEnabled = !saving && countdown == 0 && !importing
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { settingsOpen = true }, enabled = cameraActionsEnabled,
+                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color(0xFF242A27))) {
+                    Icon(painterResource(R.drawable.ic_camera_settings), contentDescription = "拍摄设置")
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp)).clipToBounds().background(Color.Black)) {
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(MaterialTheme.colorScheme.background)) {
                 if (permitted) AndroidView(factory = { previewView },
                     modifier = Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewportSize = it })
                 if (permitted) {
@@ -392,16 +375,27 @@ class MainActivity : ComponentActivity() {
                     if (showOutline) FramingOverlay(Modifier.fillMaxSize(), guide, observation,
                         frameClock, automatic, autoCue.aligned, focusPoint, displayPose, appearance)
                 }
+                if (permitted) {
+                    ZoomControls(
+                        activeCamera,
+                        enabled = cameraActionsEnabled,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    ) {
+                        observation = null
+                        displayFilter.clear()
+                        displayPose = null
+                        zoomGeneration++
+                        focusPoint = null
+                        focusRequest++
+                    }
+                } else {
+                    Button(
+                        onClick = { permission.launch(Manifest.permission.CAMERA) },
+                        modifier = Modifier.align(Alignment.Center),
+                    ) { Text("开启相机") }
+                }
             }
-            ZoomControls(activeCamera, enabled = !saving && countdown == 0 && !importing) {
-                observation = null
-                displayFilter.clear()
-                displayPose = null
-                zoomGeneration++
-                focusPoint = null
-                focusRequest++
-            }
-            Surface(color = Color(0xFF1B2521), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = Color(0xFF1B2521), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).heightIn(min = 44.dp, max = 90.dp)
                     .verticalScroll(rememberScrollState())) {
                     Text(if (automatic) "● 智能构图" else "○ 手动练习", style = MaterialTheme.typography.labelSmall,
@@ -418,18 +412,40 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (!permitted) Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("开启相机") }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onOpenGallery, enabled = !saving && countdown == 0 && !importing) { Text("相册") }
-                Button(enabled = (shutter.shutterEnabled || countdown > 0) && !importing, onClick = {
-                    handleShutter(CaptureEvent.ShutterPressed)
-                }, shape = CircleShape, modifier = Modifier.size(76.dp), contentPadding = PaddingValues(0.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF0F5F1), contentColor = Color(0xFF15221B))) {
-                    Text(shutter.shutterLabel, style = MaterialTheme.typography.titleMedium)
-                }
-                TextButton(onClick = { settingsOpen = true }, enabled = !saving && countdown == 0 && !importing) { Text("拍摄设置") }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CameraShortcut(R.drawable.ic_inspiration, "外部灵感", cameraActionsEnabled,
+                    onOpenInspiration, Modifier.weight(1f))
+                val canShoot = (shutter.shutterEnabled || countdown > 0) && !importing
+                Button(
+                    enabled = canShoot,
+                    onClick = { handleShutter(CaptureEvent.ShutterPressed) },
+                    shape = CircleShape,
+                    modifier = Modifier.size(72.dp).border(2.dp, Color.White, CircleShape)
+                        .padding(5.dp).semantics { contentDescription = shutter.shutterLabel },
+                    contentPadding = PaddingValues(0.dp),
+                ) {}
+                CameraShortcut(R.drawable.ic_local_import, "本机导入", cameraActionsEnabled,
+                    ::chooseReference, Modifier.weight(1f))
             }
-            Text(message, modifier = Modifier.fillMaxWidth().height(32.dp), maxLines = 2,
+            Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp)) {
+                TextButton(onClick = onOpenGallery, enabled = cameraActionsEnabled,
+                    modifier = Modifier.align(Alignment.CenterStart), contentPadding = PaddingValues(4.dp)) {
+                    Icon(painterResource(R.drawable.ic_local_import), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("相册")
+                }
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(shutter.shutterLabel, color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(4.dp))
+                    Box(Modifier.size(4.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                }
+            }
+            Text(message, modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp)
+                .padding(horizontal = 16.dp, vertical = 2.dp), maxLines = 2,
                 style = MaterialTheme.typography.labelSmall, color = Color(0xFF9AA9A1))
         }
         if (candidate != null && candidateUri != null) ReferenceReview(candidateUri!!, candidate!!, importing,
@@ -488,7 +504,6 @@ class MainActivity : ComponentActivity() {
                             Text("这张私人参考只在本机处理：不上传云端，不进入公共模板库，不打包离线。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (!automatic) TextButton(onClick = { updateGuide(guide.advance()) }) { Text("下一步动作提示") }
-                    TextButton(onClick = { chooseReference() }, enabled = !importing) { Text("导入拍照样图") }
                     TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("配置 Seedream 手绘接口") }
                     TextButton(onClick = { retry++; settingsOpen = false }) { Text("重新启动相机") }
                     Text("单人全身效果更佳。轮廓短暂淡出时，构图会重新判断。", style = MaterialTheme.typography.bodySmall)
@@ -497,5 +512,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-
-
+@Composable
+private fun CameraShortcut(
+    icon: Int,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(49.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
