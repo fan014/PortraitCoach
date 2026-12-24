@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.util.AtomicFile
+import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.PoseDetection
 import com.google.mlkit.vision.pose.PoseLandmark
@@ -12,13 +13,17 @@ import com.google.android.gms.tasks.Tasks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import org.json.JSONArray
 import java.io.File
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 
 class ReferenceImporter(private val context: Context) {
+    private companion object {
+        // Draft autosave and cancel can both touch the pending file from IO threads.
+        val pendingLock = Any()
+    }
     private val file get() = AtomicFile(File(context.filesDir, "reference-pose.json"))
+    private val pendingFile get() = AtomicFile(File(context.filesDir, "reference-pending.json"))
     suspend fun analyze(uri: Uri, attribution: ReferenceAttribution = ReferenceAttribution.localImport()): ImportedReference = withContext(Dispatchers.IO) {
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
             require(info.size.width.toLong() * info.size.height <= 80_000_000) { "图片过大，请先缩小后再导入" }
@@ -71,76 +76,81 @@ class ReferenceImporter(private val context: Context) {
         } finally { detector.close(); bitmap.recycle() }
     }
     suspend fun save(reference: ImportedReference) = withContext(Dispatchers.IO) {
-        val joints = JSONObject()
-        reference.shape.joints.forEach { (joint, point) ->
-            joints.put(joint.name, JSONObject().put("x", point.x).put("y", point.y))
-        }
-        val scenery = JSONArray()
-        reference.scenery.forEach { line ->
-            val points = JSONArray()
-            line.points.forEach { points.put(JSONObject().put("x", it.x).put("y", it.y)) }
-            scenery.put(JSONObject().put("depth", line.depth.name).put("points", points))
-        }
-        val person = JSONArray()
-        reference.personLines.forEach { line ->
-            val points = JSONArray()
-            line.points.forEach { points.put(JSONObject().put("x",it.x).put("y",it.y)) }
-            person.put(JSONObject().put("closed",line.closed).put("detail",line.detail).put("points",points))
-        }
-        val attribution = JSONObject()
-            .put("origin", reference.attribution.origin.name)
-            .put("platform", reference.attribution.platform)
-            .put("author", reference.attribution.author)
-            .put("title", reference.attribution.title)
-            .put("source_url", reference.attribution.sourceUrl)
-        val data = JSONObject().put("version", 5).put("ai_generated",reference.aiGenerated).put("aspect", reference.aspectRatio)
-            .put("joints", joints).put("scenery", scenery).put("person",person)
-            .put("attribution", attribution).toString()
-        val atomic = file
+        writeJson(file, ReferenceJson.encode(reference).toString())
+    }
+
+    private fun writeJson(atomic: AtomicFile, data: String) {
         val stream = atomic.startWrite()
         try { stream.write(data.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
         catch (error: Exception) { atomic.failWrite(stream); throw error }
     }
+
     suspend fun load(): ImportedReference? = withContext(Dispatchers.IO) {
+        try { ReferenceJson.decode(JSONObject(String(file.readFully(), Charsets.UTF_8))) }
+        catch (_: Exception) { null }
+    }
+
+    /**
+     * Copies a small local preview into app-private storage while the picker grant is live.
+     * The original photo URI stops being readable after a cold start, while the pose snapshot
+     * and unsaved manual draft must still be reviewable and applicable.
+     */
+    suspend fun savePending(uri: Uri, reference: ImportedReference): String = withContext(Dispatchers.IO) {
+        val temp = File(context.filesDir, "reference-pending-preview.tmp")
+        val preview = File(context.filesDir, "reference-pending-preview.jpg")
         try {
-            val data = JSONObject(String(file.readFully(), Charsets.UTF_8))
-            require(data.getInt("version") in 1..5)
-            val points = data.getJSONObject("joints")
-            val joints = points.keys().asSequence().associate { key ->
-                val point = points.getJSONObject(key)
-                Joint.valueOf(key) to GuidePoint(point.getDouble("x").toFloat(), point.getDouble("y").toFloat())
-            }
-            val lines = data.optJSONArray("scenery") ?: JSONArray()
-            val scenery = (0 until lines.length()).map { index ->
-                val line = lines.getJSONObject(index)
-                val points = line.getJSONArray("points")
-                SceneLine((0 until points.length()).map { i ->
-                    val p = points.getJSONObject(i)
-                    GuidePoint(p.getDouble("x").toFloat(), p.getDouble("y").toFloat())
-                }, SceneDepth.valueOf(line.getString("depth")))
-            }
-            val person = data.optJSONArray("person") ?: JSONArray()
-            val personLines = (0 until person.length()).map { index ->
-                val line = person.getJSONObject(index)
-                val coords = line.getJSONArray("points")
-                PersonLine((0 until coords.length()).map { i ->
-                    val p = coords.getJSONObject(i)
-                    GuidePoint(p.getDouble("x").toFloat(),p.getDouble("y").toFloat())
-                },line.getBoolean("closed"),line.getBoolean("detail"))
-            }
-            val aiGenerated=data.optBoolean("ai_generated")
-            val attr = data.optJSONObject("attribution")
-            val attribution = if (attr != null) {
-                ReferenceAttribution(
-                    origin = runCatching { ReferenceOrigin.valueOf(attr.optString("origin")) }.getOrDefault(ReferenceOrigin.LOCAL_IMPORT),
-                    platform = attr.optString("platform").takeUnless { it.isBlank() || it == "null" },
-                    author = attr.optString("author").takeUnless { it.isBlank() || it == "null" },
-                    title = attr.optString("title").takeUnless { it.isBlank() || it == "null" },
-                    sourceUrl = attr.optString("source_url").takeUnless { it.isBlank() || it == "null" },
+            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                require(info.size.width.toLong() * info.size.height <= 80_000_000) { "图片过大，请先缩小后再导入" }
+                val scale = minOf(1f, 1280f / maxOf(info.size.width, info.size.height))
+                decoder.setTargetSize(
+                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                    (info.size.height * scale).toInt().coerceAtLeast(1),
                 )
-            } else ReferenceAttribution.localImport()
-            ImportedReference(PoseShape(joints), data.getDouble("aspect").toFloat(), scenery,
-                if(aiGenerated) personLines else personLines.filter { !it.detail },aiGenerated, attribution)
-        } catch (_: Exception) { null }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            try {
+                temp.outputStream().use { output ->
+                    require(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, output)) {
+                        "无法保存本机预览"
+                    }
+                }
+            } finally { bitmap.recycle() }
+            if (preview.exists()) require(preview.delete()) { "无法更新本机待确认样图" }
+            require(temp.renameTo(preview)) { "无法保存本机待确认样图" }
+            val stored = Uri.fromFile(preview).toString()
+            synchronized(pendingLock) {
+                writeJson(pendingFile, PendingReferenceJson.encode(stored, reference))
+            }
+            stored
+        } catch (error: Exception) {
+            temp.delete()
+            throw error
+        }
+    }
+
+    suspend fun saveDraft(draft: ReferenceDraft, uri: String, reference: ImportedReference) = withContext(Dispatchers.IO) {
+        synchronized(pendingLock) {
+            val current = PendingReviewSession.current
+            if (current == null || current.uri != uri || current.draft != draft) return@withContext
+            writeJson(pendingFile, PendingReferenceJson.encode(uri, reference, draft))
+        }
+    }
+
+    suspend fun loadPending(): PendingReferenceReview? = withContext(Dispatchers.IO) {
+        try {
+            PendingReferenceJson.decode(String(pendingFile.readFully(), Charsets.UTF_8))
+                .also { Log.i("PortraitCoach", "restored pending review snapshot") }
+        } catch (error: Exception) {
+            Log.w("PortraitCoach", "pending review snapshot could not be restored", error)
+            null
+        }
+    }
+
+    suspend fun clearPending() = withContext(Dispatchers.IO) {
+        synchronized(pendingLock) {
+            pendingFile.delete()
+            File(context.filesDir, "reference-pending-preview.jpg").delete()
+            File(context.filesDir, "reference-pending-preview.tmp").delete()
+        }
     }
 }

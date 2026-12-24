@@ -154,9 +154,8 @@ fun FramingOverlay(modifier: Modifier, guide: PracticeGuide, observation: PoseOb
 
 fun PoseObservation.visibleBounds(now: Long): SubjectBox? {
     val bounds = box ?: return null
-    if (error || !bounds.valid || !confidence.isFinite() || confidence < .6f || now - timestamp !in 0..500) return null
+    if (error || !bounds.valid || !confidence.isFinite() || confidence < .6f || now - deliveredAt !in 0..500) return null
     // Add side breathing room, keeping the display padding separate from guidance geometry.
     val margin = (bounds.right - bounds.left) * .12f
     return bounds.copy(left = bounds.left - margin, right = bounds.right + margin)
 }
-

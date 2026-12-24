@@ -32,6 +32,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,10 +53,13 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import androidx.activity.result.PickVisualMediaRequest
 
 class MainActivity : ComponentActivity() {
@@ -115,7 +120,13 @@ class MainActivity : ComponentActivity() {
         val countdown = shutter.countdown
         var retry by remember { mutableIntStateOf(0) }
         var automatic by rememberSaveable { mutableStateOf(true) }
+        var facingName by rememberSaveable { mutableStateOf(CameraFacing.BACK.name) }
+        val facing = CameraFacing.valueOf(facingName)
+        var frontAvailable by remember { mutableStateOf<Boolean?>(null) }
         var observation by remember { mutableStateOf<PoseObservation?>(null) }
+        val diagnostics = remember { RuntimeDiagnostics() }
+        var diagnosticsText by remember { mutableStateOf(diagnostics.exportText()) }
+        val clipboard = LocalClipboardManager.current
         var zoomGeneration by remember { mutableIntStateOf(0) }
         var autoCue by remember { mutableStateOf(AutoCue("正在启动人体检测…")) }
         var templateIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -125,8 +136,9 @@ class MainActivity : ComponentActivity() {
         var imported by remember { mutableStateOf<ImportedReference?>(null) }
         var useImported by rememberSaveable { mutableStateOf(false) }
         var importing by remember { mutableStateOf(false) }
-        var candidate by remember { mutableStateOf<ImportedReference?>(null) }
-        var candidateUri by remember { mutableStateOf<android.net.Uri?>(null) }
+        val retainedPending = remember { PendingReviewSession.current }
+        var candidate by remember { mutableStateOf(retainedPending?.reference) }
+        var candidateUri by remember { mutableStateOf(retainedPending?.let { android.net.Uri.parse(it.uri) }) }
         var referenceSaveError by remember { mutableStateOf<String?>(null) }
         val importer = remember { ReferenceImporter(applicationContext) }
         val importScope = rememberCoroutineScope()
@@ -136,7 +148,10 @@ class MainActivity : ComponentActivity() {
                 importing = true
                 try {
                     val uri = android.net.Uri.parse(remoteUri)
-                    candidate = importer.analyze(uri, remoteAttribution ?: ReferenceAttribution.localImport()); candidateUri = uri
+                    val analyzed = importer.analyze(uri, remoteAttribution ?: ReferenceAttribution.localImport())
+                    val previewUri = importer.savePending(uri, analyzed)
+                    PendingReviewSession.put(previewUri, analyzed)
+                    candidate = analyzed; candidateUri = android.net.Uri.parse(previewUri)
                     message = when (candidate?.attribution?.origin) {
                         ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机提取，请确认轮廓（不上传、不入公共库）"
                         ReferenceOrigin.VERIFIED_REMOTE -> "已核验参考图已就绪，请裁剪并确认轮廓"
@@ -147,14 +162,28 @@ class MainActivity : ComponentActivity() {
                 finally { importing = false }
             }
         }
-        LaunchedEffect(Unit) { imported = importer.load() }
+        LaunchedEffect(Unit) {
+            imported = importer.load()
+            if (candidate == null) {
+                importer.loadPending()?.let { pending ->
+                    PendingReviewSession.put(pending.uri, pending.reference, pending.draft)
+                    candidateUri = android.net.Uri.parse(pending.uri)
+                    candidate = pending.reference
+                }
+            }
+        }
         val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
                 importing = true
                 referenceSaveError = null
                 message = "正在本地提取参考动作…"
                 importScope.launch {
-                    try { candidate = importer.analyze(uri); candidateUri = uri; message = "请确认参考轮廓" }
+                    try {
+                        val analyzed = importer.analyze(uri)
+                        val previewUri = importer.savePending(uri, analyzed)
+                        PendingReviewSession.put(previewUri, analyzed)
+                        candidate = analyzed; candidateUri = android.net.Uri.parse(previewUri); message = "请确认参考轮廓"
+                    }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: IllegalArgumentException) { message = error.message ?: "样图不适合，请换一张" }
                     catch (_: Exception) { message = "样图识别失败，请选择头、肩和腰部清晰的单人照片" }
@@ -169,7 +198,7 @@ class MainActivity : ComponentActivity() {
             if (viewportSize.width > 0 && viewportSize.height > 0) it.fit(viewportSize.width.toFloat() / viewportSize.height) else it
         } else null
         val guide = PracticeGuide(templateIndex, mirrored, GuideStage.valueOf(stageName), activeReference)
-        LaunchedEffect(automatic, templateIndex, mirrored, retry, permitted, zoomGeneration, activeReference) {
+        LaunchedEffect(automatic, templateIndex, mirrored, retry, permitted, zoomGeneration, activeReference, facingName) {
             val engine = AutoGuidance()
             while (automatic) {
                 val now = SystemClock.elapsedRealtime()
@@ -206,7 +235,7 @@ class MainActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         } }
-        DisposableEffect(permitted, retry, viewportSize, automatic) {
+        DisposableEffect(permitted, retry, viewportSize, automatic, facingName) {
             var disposed = false
             var provider: ProcessCameraProvider? = null
             var boundPreview: Preview? = null
@@ -223,6 +252,16 @@ class MainActivity : ComponentActivity() {
                         try {
                             val cameraProvider = future.get()
                             provider = cameraProvider
+                            val wantsFront = facingName == CameraFacing.FRONT.name
+                            val frontSupported = runCatching {
+                                cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                            }.getOrDefault(false)
+                            frontAvailable = frontSupported
+                            if (wantsFront && !frontSupported) {
+                                facingName = CameraFacing.BACK.name
+                                message = "未检测到可用前置摄像头，已继续使用后置"
+                                return@addListener
+                            }
                             val preview = Preview.Builder().build()
                             val photo = ImageCapture.Builder().build()
                             preview.setSurfaceProvider(previewView.surfaceProvider)
@@ -242,17 +281,26 @@ class MainActivity : ComponentActivity() {
                                 boundAnalysis = analysis
                                 val executor = ContextCompat.getMainExecutor(this@MainActivity)
                                 analyzer = PoseAnalyzer(previewView, executor) {
-                                    if (!disposed) { observation = it; displayFilter.accept(it) }
+                                    if (!disposed) {
+                                        val presented = it.copy(shape = it.shape?.forCameraPreview(facing))
+                                        observation = presented
+                                        displayFilter.accept(presented)
+                                        diagnostics.recordObservation(presented, SystemClock.elapsedRealtime())
+                                        diagnosticsText = diagnostics.exportText()
+                                    }
                                 }
                                 analysis.setAnalyzer(executor, analyzer!!)
                                 group.addUseCase(analysis)
                             }
-                            activeCamera = cameraProvider.bindToLifecycle(this@MainActivity, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
+                            val selector = if (wantsFront) CameraSelector.DEFAULT_FRONT_CAMERA
+                                else CameraSelector.DEFAULT_BACK_CAMERA
+                            activeCamera = cameraProvider.bindToLifecycle(this@MainActivity, selector, group.build())
                             boundPreview = preview
                             boundCapture = photo
                             capture = photo
                             shutter = shutter.reduce(CaptureEvent.CameraOpened)
-                            message = "点按画面对焦 · 原图不含辅助框"
+                            message = if (wantsFront) "前置镜像：预览与成片一致 · 原图不含辅助框"
+                                else "点按画面对焦 · 原图不含辅助框"
                         } catch (error: Exception) {
                             shutter = shutter.reduce(CaptureEvent.CameraFailed())
                             capture = null
@@ -285,33 +333,70 @@ class MainActivity : ComponentActivity() {
                 message = "相机尚未就绪，请重试"
                 return
             }
+            val executor = ContextCompat.getMainExecutor(this@MainActivity)
+            val captureStartedAt = SystemClock.elapsedRealtime()
+            fun saved(uri: String, text: String) {
+                shutter = shutter.reduce(CaptureEvent.SaveSucceeded(uri))
+                message = text
+                diagnostics.recordCapture(SystemClock.elapsedRealtime() - captureStartedAt, true)
+                diagnosticsText = diagnostics.exportText()
+            }
+            fun failed(text: String) {
+                shutter = shutter.reduce(CaptureEvent.SaveFailed())
+                message = text
+                diagnostics.recordCapture(SystemClock.elapsedRealtime() - captureStartedAt, false)
+                diagnosticsText = diagnostics.exportText()
+            }
             try {
                 camera.targetRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "PortraitCoach_${UUID.randomUUID()}.jpg")
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PortraitCoach")
-                }
-                val output = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
-                camera.takePicture(output, ContextCompat.getMainExecutor(this@MainActivity), object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        val uri = result.savedUri
-                        if (uri == null) {
-                            shutter = shutter.reduce(CaptureEvent.SaveFailed())
-                            message = "未取得照片地址，请检查相册"
-                            return
+                if (facing.requiresSavedImageMirror()) {
+                    val temporary = File(cacheDir, "front-capture-${UUID.randomUUID()}.jpg")
+                    val output = ImageCapture.OutputFileOptions.Builder(temporary).build()
+                    camera.takePicture(output, executor, object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                            importScope.launch {
+                                try {
+                                    val uri = withContext(Dispatchers.IO) {
+                                        FrontCaptureMirror.writeMirroredJpeg(contentResolver, temporary)
+                                    }
+                                    saved(uri.toString(), "已保存镜像照片 · 点左下角查看照片")
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    failed("保存镜像照片失败，请重试")
+                                } finally {
+                                    temporary.delete()
+                                }
+                            }
                         }
-                        shutter = shutter.reduce(CaptureEvent.SaveSucceeded(uri.toString()))
-                        message = "已保存 · 点左下角查看照片"
+                        override fun onError(error: ImageCaptureException) {
+                            temporary.delete()
+                            failed("保存失败，请重试（错误 ${error.imageCaptureError}）")
+                        }
+                    })
+                } else {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "PortraitCoach_${UUID.randomUUID()}.jpg")
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PortraitCoach")
                     }
-                    override fun onError(error: ImageCaptureException) {
-                        shutter = shutter.reduce(CaptureEvent.SaveFailed())
-                        message = "保存失败，请重试（错误 ${error.imageCaptureError}）"
-                    }
-                })
+                    val output = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
+                    camera.takePicture(output, executor, object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                            val uri = result.savedUri
+                            if (uri == null) {
+                                failed("未取得照片地址，请检查相册")
+                                return
+                            }
+                            saved(uri.toString(), "已保存 · 点左下角查看照片")
+                        }
+                        override fun onError(error: ImageCaptureException) {
+                            failed("保存失败，请重试（错误 ${error.imageCaptureError}）")
+                        }
+                    })
+                }
             } catch (_: Exception) {
-                shutter = shutter.reduce(CaptureEvent.SaveFailed())
-                message = "拍摄未完成，请重试"
+                failed("拍摄未完成，请重试")
             }
         }
         LaunchedEffect(countdown) {
@@ -401,6 +486,8 @@ class MainActivity : ComponentActivity() {
                     Text(if (automatic) "● 智能构图" else "○ 手动练习", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary)
                     Text(if (automatic) autoCue.text else guide.cue, style = MaterialTheme.typography.bodyMedium)
+                    Text("仅作构图与动作参考 · 不评价颜值、表情或服装审美",
+                        style = MaterialTheme.typography.labelSmall, color = Color(0xFFB7C6BE))
                     activeReference?.let { reference ->
                         val zoom = activeCamera?.cameraInfo?.zoomState?.value
                         Text(reference.lensAdvice(zoom?.minZoomRatio ?: 1f, zoom?.maxZoomRatio ?: 1f),
@@ -455,6 +542,8 @@ class MainActivity : ComponentActivity() {
                 importScope.launch {
                     try {
                         importer.save(chosen)
+                        PendingReviewSession.clear()
+                        importer.clearPending()
                         imported = chosen; useImported = true; mirrored = false
                         stageName = GuideStage.COMPOSITION.name; showOutline = true
                         candidate = null; candidateUri = null
@@ -469,7 +558,12 @@ class MainActivity : ComponentActivity() {
                       catch (_: Exception) { referenceSaveError = "保存参考动作失败，请重试" }
                     finally { importing = false }
                 }
-            }, onCancel = { candidate = null; candidateUri = null; remoteFinished = true; message = "已取消导入，保留原模板" },
+            }, onCancel = {
+                candidate = null; candidateUri = null
+                PendingReviewSession.clear()
+                importScope.launch { importer.clearPending() }
+                remoteFinished = true; message = "已取消导入，保留原模板"
+            },
             error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it },
             aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true }, allowCloud=candidate!!.attribution.cloudUploadAllowed)
         if(aiSettingsOpen) AiSketchSettings(aiConfig,onSave={ next ->
@@ -489,6 +583,24 @@ class MainActivity : ComponentActivity() {
                             shutter = shutter.reduce(CaptureEvent.TimerChanged(it))
                         })
                     }
+                    Text("当前镜头：${facing.title}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    TextButton(
+                        onClick = {
+                            val next = facing.next()
+                            if (next == CameraFacing.FRONT && frontAvailable != true) {
+                                message = "未检测到可用前置摄像头，继续使用后置"
+                            } else {
+                                settingsOpen = false
+                                shutter = shutter.reduce(CaptureEvent.Paused)
+                                facingName = next.name
+                                message = "正在切换镜头…"
+                            }
+                        },
+                        enabled = facing == CameraFacing.FRONT || frontAvailable == true,
+                    ) {
+                        Text(if (facing == CameraFacing.BACK) "切换到前置摄像头（镜像预览与成片）" else "切换回后置摄像头")
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("动作轮廓", Modifier.weight(1f))
                         Switch(checked = showOutline, onCheckedChange = { showOutline = it })
@@ -506,6 +618,14 @@ class MainActivity : ComponentActivity() {
                     if (!automatic) TextButton(onClick = { updateGuide(guide.advance()) }) { Text("下一步动作提示") }
                     TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("配置 Seedream 手绘接口") }
                     TextButton(onClick = { retry++; settingsOpen = false }) { Text("重新启动相机") }
+                    HorizontalDivider()
+                    Text("运行诊断（仅本机，不保存照片或关键点）", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(diagnosticsText, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString("${BuildConfig.VERSION_NAME}\n$diagnosticsText"))
+                        message = "诊断摘要已复制，未上传任何数据"
+                    }) { Text("复制诊断摘要") }
                     Text("单人全身效果更佳。轮廓短暂淡出时，构图会重新判断。", style = MaterialTheme.typography.bodySmall)
                 }
             }, confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("完成") } })
