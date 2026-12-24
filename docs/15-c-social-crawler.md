@@ -167,7 +167,7 @@ python -m portraitcoach_worker.social_crawler `
 | `enrich_notes` | true | 是否展开公开小红书笔记页 |
 | `max_note_images` | 9 | 一条笔记最多展开图片数 |
 | `download_previews` | true | 是否下载审核缩略图；关闭则审核页无图 |
-| `person_detection` | `off` | `off` / `auto` / `required`；开启需 `download_previews=true` |
+| `person_detection` | `auto`（有审核缩略图时） | `off` / `auto` / `required`；`auto` 是默认值；关闭预览时 `auto` 退化为 `off` |
 | `request_interval` | 1.2 | 同一主机两次请求最小间隔秒数 |
 | `request_timeout` | 20 | 单请求超时 |
 | `max_seconds` | 180 | 整个任务时间预算 |
@@ -175,7 +175,7 @@ python -m portraitcoach_worker.social_crawler `
 `person_detection` 说明：
 
 - `off`：只用文本线索。
-- `auto`：尝试加载 `ssdlite320_mobilenet_v3_large`（COCO 预训练）；包或权重不可用时退回纯文本模式，并在 `summary.json.person_detection` 记录错误。
+- `auto`（默认）：尝试加载 `ssdlite320_mobilenet_v3_large`（COCO 预训练）并在审核缩略图上启用视觉人物门禁；包或权重不可用时退回纯文本模式，并在 `summary.json.person_detection` 记录错误。关闭审核缩略图下载（`download_previews=false`）时，默认的 `auto` 自动退化为 `off`。
 - `required`：模型不可用或某张缩略图无法完成检测时，该候选以 `person_analysis_unavailable` 拒绝。
 - 模型只在审核缩略图上运行，输出 `person_count`、`significant_person_count`、`multi_person`、`max_confidence`、`largest_area_ratio` 和主框。它只解决“画面里有没有人”，不识别姿势、景别、服装或地点，也不保证对背身、极小主体没有漏检。
 

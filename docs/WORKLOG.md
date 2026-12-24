@@ -293,3 +293,10 @@
 - 契约新增 InspirationSearchRequest/Item/SourceReport/SearchResponse 与 `/v1/inspiration/search`；`InspirationService` 复用 worker 包，Dockerfile 已复制两包。**线上 60.205.244.91 尚未重新部署**，需在 infra/pilot 执行 `docker compose up -d --build`（或重启本地 start-search-api.ps1）后手机才走后端代理；未部署时 APK 自动回退直连。
 - 验证：Android 16 个测试类 134 项全通过（新增后端响应解析、行程关键词、后端 repository 调用、多人 mask 框架测试）；`assembleDebug` 成功、`lintDebug` 无问题；合并 main 后 Python API+worker `113 passed, 2 skipped`（worker 96、API 17）。APK 0.20.0 / build 21：`releases/PortraitCoach-0.20.0-build21.apk`，SHA-256 `93CA1FA1704AE4749A4F67B28855474AB6508AD2B67617262211D14ABD7650E7`（114,602,931 字节）。无连接真机，文件选择器/多人轮廓真机效果未验收。
 - 文档：[17 · 外部灵感后端代理、手机文件导入与多人构图框架](17-inspiration-backend-and-multiperson.md)。
+
+## 2026-12-24 · C 社交参考素材预筛默认启用视觉人物检测
+
+- `social_crawler` 的 `person_detection` 默认改为 `auto`：默认在已下载的审核缩略图上运行动态人物检测，纯风景候选以 `no_person_in_preview` 拒绝；模型/权重不可用时仍按 `auto` 回退文本线索并记录错误。
+- 设置 `download_previews=false` 时，默认 `auto` 退化为 `off`；显式 `off` 保持关闭，显式 `required` 仍要求人物检测成功。
+- 示例配置继续使用 `auto`；预筛产物的 `link_only`、不进入训练集、不进入业务 API `references` 的边界不变。
+- 验证：worker 97 passed，2 skipped；services/api 17 passed。
