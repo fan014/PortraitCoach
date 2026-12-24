@@ -33,4 +33,18 @@ class PoseShapeTest {
         points[Joint.RIGHT_HIP] = points.getValue(Joint.RIGHT_SHOULDER)
         assertTrue(neutralArmCue(PoseShape(points)).contains("不便判断"))
     }
+
+    @Test fun frontPreviewSwapsLabelsOnlyBecauseCoordinatesAreAlreadyMirrored() {
+        val live = neutral.forCameraPreview(CameraFacing.FRONT)
+        assertEquals(neutral.joints.getValue(Joint.LEFT_WRIST), live.joints.getValue(Joint.RIGHT_WRIST))
+        assertEquals(neutral, live.withMirroredLabels())
+        assertEquals(neutral.joints[Joint.NOSE], live.joints[Joint.NOSE])
+    }
+
+    @Test fun rearPreviewAndItsSavedImageKeepAnatomicalOrientation() {
+        assertEquals(neutral, neutral.forCameraPreview(CameraFacing.BACK))
+        assertFalse(CameraFacing.BACK.requiresSavedImageMirror())
+        assertTrue(CameraFacing.FRONT.requiresSavedImageMirror())
+        assertEquals(CameraFacing.BACK, CameraFacing.FRONT.next())
+    }
 }

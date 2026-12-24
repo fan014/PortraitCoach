@@ -11,7 +11,11 @@ data class SubjectBox(val left: Float, val top: Float, val right: Float, val bot
 
 data class PoseObservation(val timestamp: Long, val box: SubjectBox?, val confidence: Float,
                            val points: List<GuidePoint> = emptyList(), val error: Boolean = false,
-                           val shape: PoseShape? = null)
+                           val shape: PoseShape? = null,
+                           /** Frame start on elapsedRealtime, used for latency only. */
+                           val capturedAt: Long = timestamp,
+                           /** Callback delivery time on elapsedRealtime, used for freshness and latency. */
+                           val deliveredAt: Long = timestamp)
 data class AutoCue(val text: String, val aligned: Boolean = false)
 
 /** Inverse of the clockwise rotation supplied to ML Kit; result is raw buffer pixels. */
@@ -44,7 +48,7 @@ class AutoGuidance {
             return shown
         }
         if (observation?.error == true) return reset("检测暂不可用，可关闭自动辅助继续拍摄")
-        if (observation == null || now - observation.timestamp !in 0..500)
+        if (observation == null || now - observation.deliveredAt !in 0..500)
             return reset("等待新的检测画面，请保持手机平稳")
         if (box == null) return reset("寻找人物，请让头部和双脚入画")
         if (!box.valid || !observation.confidence.isFinite() || observation.confidence < .6f)

@@ -293,3 +293,14 @@
 - 契约新增 InspirationSearchRequest/Item/SourceReport/SearchResponse 与 `/v1/inspiration/search`；`InspirationService` 复用 worker 包，Dockerfile 已复制两包。**线上 60.205.244.91 尚未重新部署**，需在 infra/pilot 执行 `docker compose up -d --build`（或重启本地 start-search-api.ps1）后手机才走后端代理；未部署时 APK 自动回退直连。
 - 验证：Android 16 个测试类 134 项全通过（新增后端响应解析、行程关键词、后端 repository 调用、多人 mask 框架测试）；`assembleDebug` 成功、`lintDebug` 无问题；合并 main 后 Python API+worker `113 passed, 2 skipped`（worker 96、API 17）。APK 0.20.0 / build 21：`releases/PortraitCoach-0.20.0-build21.apk`，SHA-256 `93CA1FA1704AE4749A4F67B28855474AB6508AD2B67617262211D14ABD7650E7`（114,602,931 字节）。无连接真机，文件选择器/多人轮廓真机效果未验收。
 - 文档：[17 · 外部灵感后端代理、手机文件导入与多人构图框架](17-inspiration-backend-and-multiperson.md)。
+
+### 2026-12-24 · B 线 0.21.0 内测候选（HONOR P0 主链路验证）
+
+- 从 `origin/main` / `b94c34d` 实现 P0：参考编辑页安全区 inset、裁剪滑条 24dp 内收、固定底部操作区；`ReferenceDraft` 管理裁剪/景物线/未完成点并支持旋转恢复与有修改退出确认；明显裁到主体时禁止应用并可恢复草稿。
+- 真机迭代后补齐进程恢复：`ReferenceJson`/`PendingReferenceReview` 保存版本 2 草稿，`ReferenceImporter.savePending()` 保存应用私有、最长边 ≤1280 的本地预览，`CoachFlow` 冷启动把待确认会话导回；取消/应用清理。旧版本 1 快照可读，但旧 content URI 失效时可能只能降级提示重新导入。
+- P1：拍摄设置前后摄切换与不可用回退；前摄预览镜像、成片软件镜像以保持方向一致，切换/保存期间禁止切镜头，参考图动作翻转仍独立。P2：`RuntimeDiagnostics` 仅本机统计姿态/提示/保存耗时和失败数，可复制摘要；姿态观测年龄按投递时刻计算。
+- 最终自动化：Android **150 项**单元测试通过（19 个测试类，0 failed / 0 skipped），`assembleDebug` 成功，`lintDebug` 无问题；Python 只复跑未改服务：API 17、worker 96（2 skipped）、sketch-api 12，共 125 passed / 2 skipped。日志 `_verification/final-0.21.0-gates.log`。
+- 最终候选包：`releases/PortraitCoach-0.21.0-build22.apk`（debug，**115,633,801 字节**），SHA-256 **`EB31A91AD86492759E6CAF843148607206B001F58DF52B52C65DD7B7020AFF8D`**；与真机安装的 base APK 哈希一致。
+- **真机：HONOR TNA-AN00 / Android 14 / API 34（序列号 A6BFUT2314014279）**。最终包完成本地导入 → 裁剪 → `am force-stop` → 冷启动仍回到编辑页且预览/裁剪保留（`verticalEnd=0.899155855178833`）→ 应用本地轮廓；证据 `_verification/honor21_31_force_stop_restored_full.png`、`honor21_32_restored_applied.png`。较早 0.21 调试构建完成一次旋转往返裁剪保留。
+- **未验收：** vivo V2609A 上的 0.21 安装与功能；四向/多导航模式/1.3× 字体完整矩阵；最终包退出确认与景物线/未完成点真机恢复；前/后摄切换、前摄镜像成片、无前摄回退、后摄回归；诊断数值、30 分钟稳定性、真人检测准确率。HONOR 本轮无有效相机画面，不记通过。0.21.0 仍为内测候选，不是正式发布。
+- 后续先冻结功能，按 [18 · B 线 0.21.0 执行记录](18-b-line-0.21.0.md) 补签收；避免重复覆盖安装，一个包只装一次，失败先查日志/界面。未完成前不得对外称 0.21 真机达标。

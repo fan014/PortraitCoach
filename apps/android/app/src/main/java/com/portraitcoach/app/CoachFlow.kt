@@ -78,6 +78,21 @@ fun CoachFlow(
     var result by remember { mutableStateOf<TravelSearchResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    val recoveryImporter = remember { ReferenceImporter(context.applicationContext) }
+    // The pending route lives below this flow. Restore it at the root after a cold
+    // start, otherwise a force-stopped app returns to the plan and never loads it.
+    LaunchedEffect(Unit) {
+        if (PendingReviewSession.current == null) {
+            recoveryImporter.loadPending()?.let { pending ->
+                PendingReviewSession.put(pending.uri, pending.reference, pending.draft)
+                template = 0
+                remoteUri = null
+                remoteAttribution = null
+                remoteReturn = "plan"
+                route = "camera"
+            }
+        }
+    }
     val screens = rememberSaveableStateHolder()
     fun startCamera(index: Int) {
         screens.removeState("camera")

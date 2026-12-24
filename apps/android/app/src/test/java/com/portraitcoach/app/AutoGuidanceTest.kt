@@ -21,6 +21,18 @@ class AutoGuidanceTest {
         assertFalse(engine.update(sample(800), template, false, 1301).aligned)
         assertFalse(engine.update(sample(1400), template, false, 1400).aligned)
     }
+
+    @Test fun freshnessUsesCallbackDeliveryNotFrameCaptureStart() {
+        val engine = AutoGuidance()
+        val first = sample(0).copy(deliveredAt = 900)
+        assertFalse(engine.update(first, template, false, 900).aligned)
+        // The frame started at 0 but only reached guidance at 1600; the previous
+        // observation was already delivered at 900, so alignment is continuous.
+        val second = sample(0).copy(deliveredAt = 1600)
+        assertTrue(engine.update(second, template, false, 1700).aligned)
+        val staleDelivery = sample(0).copy(deliveredAt = 0)
+        assertFalse(engine.update(staleDelivery, template, false, 2401).aligned)
+    }
     @Test fun occludedSubjectNeverPasses() {
         val engine = AutoGuidance()
         for (time in 0L..3000L step 100) {

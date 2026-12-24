@@ -4,17 +4,40 @@ enum class Joint { NOSE, LEFT_EYE, RIGHT_EYE, LEFT_EAR, RIGHT_EAR,
     LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW, LEFT_WRIST, RIGHT_WRIST,
     LEFT_HIP, RIGHT_HIP, LEFT_KNEE, RIGHT_KNEE, LEFT_ANKLE, RIGHT_ANKLE }
 
+enum class CameraFacing(val title: String) {
+    BACK("后置"), FRONT("前置，镜像预览");
+    fun next() = if (this == BACK) FRONT else BACK
+}
+
+private fun opposite(joint: Joint): Joint = when {
+    joint.name.startsWith("LEFT_") -> Joint.valueOf(joint.name.replaceFirst("LEFT_", "RIGHT_"))
+    joint.name.startsWith("RIGHT_") -> Joint.valueOf(joint.name.replaceFirst("RIGHT_", "LEFT_"))
+    else -> joint
+}
+
 /** Only trustworthy, finite points are stored here. Missing joints stay missing. */
 data class PoseShape(val joints: Map<Joint, GuidePoint>) {
+    /** Mirrors the image. This also swaps anatomical labels. */
     fun mirrored() = PoseShape(joints.map { (joint, point) ->
-        val swapped = when {
-            joint.name.startsWith("LEFT_") -> Joint.valueOf(joint.name.replace("LEFT_", "RIGHT_"))
-            joint.name.startsWith("RIGHT_") -> Joint.valueOf(joint.name.replace("RIGHT_", "LEFT_"))
-            else -> joint
-        }
-        swapped to point.mirrored()
+        opposite(joint) to point.mirrored()
+    }.toMap())
+
+    /**
+     * CameraX already maps analysis pixels into a mirrored front preview. The
+     * displayed pixels do not move, but anatomical labels must be exchanged
+     * when comparing with a reference photo that the user sees as-is.
+     */
+    fun withMirroredLabels() = PoseShape(joints.map { (joint, point) ->
+        opposite(joint) to point
     }.toMap())
 }
+
+/** Preview coordinates are already transformed by CameraX; only labels follow the mirror. */
+fun PoseShape.forCameraPreview(facing: CameraFacing): PoseShape =
+    if (facing == CameraFacing.FRONT) withMirroredLabels() else this
+
+/** The front preview is mirrored by CameraX; ImageCapture bytes are not, so save a mirrored copy. */
+fun CameraFacing.requiresSavedImageMirror(): Boolean = this == CameraFacing.FRONT
 
 val limbChains = listOf(
     listOf(Joint.LEFT_SHOULDER, Joint.LEFT_ELBOW, Joint.LEFT_WRIST),

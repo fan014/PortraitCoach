@@ -49,7 +49,8 @@ class PoseAnalyzer(private val preview: PreviewView, private val executor: Execu
                                 PoseLandmark.RIGHT_SHOULDER, PoseLandmark.LEFT_HIP, PoseLandmark.RIGHT_HIP)
                                 .mapNotNull { pose.getPoseLandmark(it) }
                             if (coreLandmarks.size != 5) {
-                                result(PoseObservation(timestamp, null, 0f))
+                                result(PoseObservation(timestamp, null, 0f,
+                                    deliveredAt = SystemClock.elapsedRealtime()))
                             } else {
                                 fun toGuide(landmark: com.google.mlkit.vision.pose.PoseLandmark): GuidePoint {
                                     val raw = uprightToBuffer(landmark.position.x, landmark.position.y,
@@ -91,15 +92,18 @@ class PoseAnalyzer(private val preview: PreviewView, private val executor: Execu
                                     if (point.x !in 0f..1f || point.y !in 0f..1f) null else joint to point
                                 }.toMap()
                                 result(PoseObservation(timestamp, box, confidence,
-                                    if (confidence >= .6f) corePoints else emptyList(), shape = PoseShape(joints)))
+                                    if (confidence >= .6f) corePoints else emptyList(), shape = PoseShape(joints),
+                                    deliveredAt = SystemClock.elapsedRealtime()))
                             }
                         } catch (_: Exception) {
-                            result(PoseObservation(timestamp, null, 0f, error = true))
+                            result(PoseObservation(timestamp, null, 0f, error = true,
+                                deliveredAt = SystemClock.elapsedRealtime()))
                         }
                     }
                 }
                 .addOnFailureListener(executor) {
-                    if (!closed) result(PoseObservation(timestamp, null, 0f, error = true))
+                    if (!closed) result(PoseObservation(timestamp, null, 0f, error = true,
+                        deliveredAt = SystemClock.elapsedRealtime()))
                 }
                 .addOnCompleteListener(executor) {
                     frame.close()
@@ -109,7 +113,8 @@ class PoseAnalyzer(private val preview: PreviewView, private val executor: Execu
         } catch (_: Exception) {
             frame.close()
             busy = false
-            if (!closed) result(PoseObservation(timestamp, null, 0f, error = true))
+            if (!closed) result(PoseObservation(timestamp, null, 0f, error = true,
+                deliveredAt = SystemClock.elapsedRealtime()))
         }
     }
 

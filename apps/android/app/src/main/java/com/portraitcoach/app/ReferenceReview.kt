@@ -9,6 +9,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -22,10 +25,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Only the immutable, manual review draft survives process/activity recreation; never AI output. */
+private val referenceDraftSaver = Saver<ReferenceDraft, String>(
+    save = { it.toJson() },
+    restore = { raw -> runCatching { ReferenceDraft.fromJson(raw) }.getOrNull() },
+)
 
 @Composable
 fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
@@ -50,18 +60,29 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
         } catch (cancelled: CancellationException) { throw cancelled }
           catch (_: Exception) { loadError = true }
     }
-    var horizontal by remember { mutableStateOf(0f..1f) }
-    var vertical by remember { mutableStateOf(0f..1f) }
-    var aiResult by remember(horizontal,vertical) { mutableStateOf<AiSketchResult?>(null) }
+    val initialDraft = remember(uri) {
+        PendingReviewSession.current?.takeIf { it.uri == uri.toString() }?.draft ?: ReferenceDraft()
+    }
+    var draft by rememberSaveable(uri, stateSaver = referenceDraftSaver) { mutableStateOf(initialDraft) }
+    val draftImporter = remember { ReferenceImporter(context.applicationContext) }
+    // Saved state covers rotation; this small debounced snapshot covers process death and a
+    // force-stop without ever uploading the photo or bringing back an AI result.
+    LaunchedEffect(draft, saving, uri) {
+        if (!saving) {
+            PendingReviewSession.put(uri.toString(), reference, draft)
+            delay(300)
+            runCatching { draftImporter.saveDraft(draft, uri.toString(), reference) }
+        }
+    }
+    val horizontal = draft.horizontal
+    val vertical = draft.vertical
+    var aiResult by remember { mutableStateOf<AiSketchResult?>(null) }
     var aiBusy by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
-    var viewMode by remember(horizontal,vertical) { mutableIntStateOf(2) }
+    var viewMode by remember { mutableIntStateOf(2) }
+    var showDiscard by remember { mutableStateOf(false) }
     val aiScope=rememberCoroutineScope()
     val busy=saving || aiBusy
-    var lines by remember { mutableStateOf(emptyList<SceneLine>()) }
-    var points by remember { mutableStateOf(emptyList<GuidePoint>()) }
-    var depth by remember { mutableStateOf(SceneDepth.FOREGROUND) }
-    var drawing by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IntSize(1, 1)) }
     val cropped = remember(horizontal, vertical, reference) {
         runCatching { reference.cropped(horizontal.start, vertical.start, horizontal.endInclusive, vertical.endInclusive) }.getOrNull()
@@ -70,21 +91,43 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
     val aspect = reference.aspectRatio * (horizontal.endInclusive-horizontal.start) / (vertical.endInclusive-vertical.start)
     val scaleX = minOf(1f, aspect / (viewport.width.toFloat()/viewport.height))
     val scaleY = minOf(1f, (viewport.width.toFloat()/viewport.height) / aspect)
-    fun resetLines() { lines = emptyList(); points = emptyList() }
-    Dialog(onDismissRequest = { if (!saving) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val dirty = draft.dirty || aiResult != null
+
+    fun updateCrop(newHorizontal: ClosedFloatingPointRange<Float>, newVertical: ClosedFloatingPointRange<Float>) {
+        if (busy) return
+        val next = draft.cropChanged(newHorizontal, newVertical)
+        if (next === draft) return
+        draft = next
+        aiResult = null
+        aiError = null
+        viewMode = 2
+    }
+
+    fun requestCancel() {
+        if (saving) return
+        if (dirty) showDiscard = true else onCancel()
+    }
+
+    Dialog(
+        onDismissRequest = { requestCancel() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+            Column(
+                Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 Text("编辑样图构图", style = MaterialTheme.typography.titleLarge)
                 Text("先裁掉截图界面，再点选桥栏、屋顶等边缘。人物与景物按同一画幅映射。", style = MaterialTheme.typography.bodySmall)
                 Text(reference.attribution.displayLine(), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
                 Box(Modifier.fillMaxWidth().height(previewHeight).onSizeChanged { viewport = it }) {
-                    Canvas(Modifier.fillMaxSize().pointerInput(drawing, scaleX, scaleY, points, busy, viewMode) {
+                    Canvas(Modifier.fillMaxSize().pointerInput(draft.drawing, scaleX, scaleY, draft.points, busy, viewMode) {
                         detectTapGestures { tap ->
-                            if (drawing && !busy && points.size < 80 && viewMode!=1) {
+                            if (draft.drawing && !busy && draft.points.size < 80 && viewMode!=1) {
                                 val x = (tap.x/size.width - (1-scaleX)/2)/scaleX
                                 val y = (tap.y/size.height - (1-scaleY)/2)/scaleY
-                                if (x in 0f..1f && y in 0f..1f) points = points + GuidePoint(x,y)
+                                if (x in 0f..1f && y in 0f..1f) draft = draft.addPoint(GuidePoint(x,y))
                             }
                         }
                     }) {
@@ -96,11 +139,11 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
                                 dstSize = IntSize((size.width*scaleX).toInt().coerceAtLeast(1), (size.height*scaleY).toInt().coerceAtLeast(1)))
                         }
                         fun at(p: GuidePoint) = Offset(size.width*((1-scaleX)/2+p.x*scaleX),size.height*((1-scaleY)/2+p.y*scaleY))
-                        points.zipWithNext().forEach { (a,b) -> drawLine(Color(0xFFFFD180),at(a),at(b), 2.dp.toPx()) }
-                        points.forEach { drawCircle(Color(0xFFFFD180),3.dp.toPx(),at(it)) }
+                        draft.points.zipWithNext().forEach { (a,b) -> drawLine(Color(0xFFFFD180),at(a),at(b), 2.dp.toPx()) }
+                        draft.points.forEach { drawCircle(Color(0xFFFFD180),3.dp.toPx(),at(it)) }
                     }
                     if(viewMode==2) workingReference?.let {
-                        FramingOverlay(Modifier.fillMaxSize(), PracticeGuide(reference = it.copy(scenery = lines).fit(viewport.width.toFloat()/viewport.height)), null,0,false,false,null,appearance=appearance)
+                        FramingOverlay(Modifier.fillMaxSize(), PracticeGuide(reference = it.copy(scenery = draft.lines).fit(viewport.width.toFloat()/viewport.height)), null,0,false,false,null,appearance=appearance)
                     }
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -117,7 +160,7 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
                     style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!busy && allowCloud,onClick=onConfigureAi) { Text(if(aiConfig.endpoint.isBlank()) "配置 Seedream 手绘接口" else "修改 AI 接口") }
                 if(aiConfig.endpoint.isNotBlank()) Text("将发送裁剪样图至 ${runCatching { java.net.URI(aiConfig.endpoint).host }.getOrDefault("")}；模型调用可能收费。",style=MaterialTheme.typography.bodySmall)
-                Button(enabled=allowCloud && !busy && cropped!=null && bitmap!=null && points.isEmpty(),onClick={
+                Button(enabled=allowCloud && !busy && cropped!=null && bitmap!=null && draft.points.isEmpty(),onClick={
                     try { aiConfig.validate() } catch(e:IllegalArgumentException) { aiError=e.message; return@Button }
                     val source=bitmap?.asAndroidBitmap() ?: return@Button
                     aiBusy=true; aiError=null
@@ -144,40 +187,62 @@ fun ReferenceReview(uri: Uri, reference: ImportedReference, saving: Boolean,
                 var showLineSettings by remember { mutableStateOf(false) }
                 TextButton(onClick={ showLineSettings=!showLineSettings }) { Text(if(showLineSettings) "收起线条设置" else "线型 / 粗细 / 不透明度") }
                 if(showLineSettings) OutlineControls(appearance,onAppearanceChange,!busy)
-                if (!drawing) {
+                if (!draft.drawing) {
                     Text("裁剪上下边缘", style = MaterialTheme.typography.labelMedium)
-                    RangeSlider(value = vertical, onValueChange = { if (it.endInclusive-it.start >= .25f) { vertical=it; resetLines() } }, enabled = !busy)
+                    // Keep both visible handle edges outside Android's system back-gesture
+                    // strips. A drag that starts on a crop handle must stay in the editor.
+                    RangeSlider(
+                        value = vertical,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        onValueChange = { if (it.endInclusive-it.start >= ReferenceDraft.MIN_CROP_SPAN) updateCrop(draft.horizontal, it) },
+                        enabled = !busy,
+                    )
                     Text("裁剪左右边缘", style = MaterialTheme.typography.labelMedium)
-                    RangeSlider(value = horizontal, onValueChange = { if (it.endInclusive-it.start >= .25f) { horizontal=it; resetLines() } }, enabled = !busy)
-                    Text("修改裁剪会清除景物描线。脸、双肩和腰部需保留在画面中。",style = MaterialTheme.typography.bodySmall)
+                    RangeSlider(
+                        value = horizontal,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        onValueChange = { if (it.endInclusive-it.start >= ReferenceDraft.MIN_CROP_SPAN) updateCrop(it, draft.vertical) },
+                        enabled = !busy,
+                    )
+                    Text("修改裁剪会清除景物描线。脸、双肩和腰部需保留在画面中。",style=MaterialTheme.typography.bodySmall)
                 }
                 Row {
-                    FilterChip(selected = drawing, onClick = { if (!busy) { drawing=!drawing; points=emptyList(); viewMode=2 } }, label = { Text(if (drawing) "返回裁剪" else "补线 / 景物") })
+                    FilterChip(selected = draft.drawing, onClick = { if (!busy) { draft=draft.toggleDrawing(); viewMode=2 } }, label = { Text(if (draft.drawing) "返回裁剪" else "补线 / 景物") })
                     Spacer(Modifier.width(8.dp))
-                    TextButton(enabled = !busy && lines.isNotEmpty(), onClick = { lines=lines.dropLast(1) }) { Text("撤销景物") }
+                    TextButton(enabled = !busy && draft.lines.isNotEmpty(), onClick = { draft=draft.undoLine() }) { Text("撤销景物") }
                 }
-                if (drawing) {
+                if (draft.drawing) {
                     Row {
-                        FilterChip(selected = depth == SceneDepth.FOREGROUND, onClick = { if (!busy) depth=SceneDepth.FOREGROUND }, label = { Text("前景 · 桥栏") })
+                        FilterChip(selected = draft.depth == SceneDepth.FOREGROUND, onClick = { if (!busy) draft=draft.copy(depth=SceneDepth.FOREGROUND) }, label = { Text("前景 · 桥栏") })
                         Spacer(Modifier.width(8.dp))
-                        FilterChip(selected = depth == SceneDepth.BACKGROUND, onClick = { if (!busy) depth=SceneDepth.BACKGROUND }, label = { Text("背景 · 房屋") })
+                        FilterChip(selected = draft.depth == SceneDepth.BACKGROUND, onClick = { if (!busy) draft=draft.copy(depth=SceneDepth.BACKGROUND) }, label = { Text("背景 · 房屋") })
                     }
-                    FilterChip(selected=depth==SceneDepth.BODY_DETAIL,onClick={ if(!busy) depth=SceneDepth.BODY_DETAIL },label={Text("人物 · 衣服细节")})
+                    FilterChip(selected=draft.depth==SceneDepth.BODY_DETAIL,onClick={ if(!busy) draft=draft.copy(depth=SceneDepth.BODY_DETAIL) },label={Text("人物 · 衣服细节")})
                     Row {
-                        TextButton(enabled = !busy && points.isNotEmpty(),onClick = { points=points.dropLast(1) }) { Text("撤销点") }
-                        TextButton(enabled = !busy && points.size >= 2 && lines.size < 12, onClick = { lines=lines+SceneLine(points,depth); points=emptyList() }) { Text("完成这条线（${lines.size}/12）") }
+                        TextButton(enabled = !busy && draft.points.isNotEmpty(),onClick = { draft=draft.undoPoint() }) { Text("撤销点") }
+                        TextButton(enabled = !busy && draft.points.size >= 2 && draft.lines.size < 12, onClick = { draft=draft.addLine() }) { Text("完成这条线（${draft.lines.size}/12）") }
                     }
-                    Text("沿边缘依次点选，至少 2 点。衣服模式可补领口、袖口和裤腿线。",style = MaterialTheme.typography.bodySmall)
+                    Text("沿边缘依次点选，至少 2 点。衣服模式可补领口、袖口和裤腿线。",style=MaterialTheme.typography.bodySmall)
                 }
-                if (cropped == null) Text("裁剪切到了人物主体，请保留头、肩和腰部。",color = MaterialTheme.colorScheme.error)
-                if (points.isNotEmpty()) Text("请先完成描线，或撤销所有点后保存。",style = MaterialTheme.typography.bodySmall)
+                if (cropped == null) Text("裁剪切到了人物主体，请保留头、肩和腰部。",color=MaterialTheme.colorScheme.error)
+                if (draft.points.isNotEmpty()) Text("请先完成描线，或撤销所有点后保存。",style=MaterialTheme.typography.bodySmall)
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(enabled = !saving, onClick = onCancel) { Text("取消") }
-                    Button(enabled = !busy && workingReference != null && bitmap != null && points.isEmpty(), onClick = { workingReference?.let { onConfirm(it.copy(scenery=lines)) } }) { Text(if(saving) "保存中…" else if(aiResult!=null) "应用 AI 结构" else "应用本地轮廓") }
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(enabled = !saving, modifier = Modifier.heightIn(min = 48.dp), onClick = { requestCancel() }) { Text("取消") }
+                    Button(enabled = !busy && workingReference != null && bitmap != null && draft.points.isEmpty(), modifier = Modifier.heightIn(min = 48.dp), onClick = { workingReference?.let { onConfirm(it.copy(scenery=draft.lines)) } }) { Text(if(saving) "保存中…" else if(aiResult!=null) "应用 AI 结构" else "应用本地轮廓") }
                 }
             }
         }
+    }
+    if (showDiscard) {
+        AlertDialog(
+            onDismissRequest = { showDiscard = false },
+            title = { Text("放弃未保存的修改？") },
+            text = { Text("裁剪、景物描线、未完成点和未应用的 AI 结果都不会被保存。") },
+            confirmButton = { TextButton(onClick = { showDiscard = false; onCancel() }) { Text("放弃并取消") } },
+            dismissButton = { TextButton(onClick = { showDiscard = false }) { Text("继续编辑") } },
+        )
     }
 }
