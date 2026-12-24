@@ -15,6 +15,7 @@ PLATFORM_LABELS = {
     "weibo": "微博",
     "web": "公开网页",
 }
+DEFAULT_PERSON_DETECTION = "auto"
 SHOT_ALIASES = {
     "any": "any",
     "不限": "any",
@@ -171,7 +172,7 @@ class CrawlConfig:
     enrich_notes: bool = True
     max_note_images: int = 9
     download_previews: bool = True
-    person_detection: str = "off"
+    person_detection: str = DEFAULT_PERSON_DETECTION
     preview_max_bytes: int = 600_000
     request_interval: float = 1.2
     request_timeout: float = 20.0
@@ -189,10 +190,19 @@ class CrawlConfig:
         unknown = [platform for platform in self.platforms if platform not in SUPPORTED_PLATFORMS]
         if unknown:
             raise ValueError(f"不支持的平台：{', '.join(unknown)}")
+        self.person_detection = str(
+            self.person_detection or DEFAULT_PERSON_DETECTION
+        ).strip().lower()
         if self.person_detection not in {"off", "auto", "required"}:
             raise ValueError("person_detection 只能是 off / auto / required")
         if self.person_detection != "off" and not self.download_previews:
-            raise ValueError("开启 person_detection 需要 download_previews=true，因为检测在审核缩略图上运行")
+            if self.person_detection == "auto":
+                # Visual detection needs review thumbnails.  When previews are
+                # deliberately disabled, the automatic default degrades to
+                # metadata-only rather than rejecting an otherwise valid config.
+                self.person_detection = "off"
+            else:
+                raise ValueError("开启 person_detection 需要 download_previews=true，因为检测在审核缩略图上运行")
         self.platforms = tuple(dict.fromkeys(self.platforms))
 
     def to_dict(self) -> dict[str, Any]:
@@ -219,6 +229,7 @@ class CrawlConfig:
             platform.strip().lower()
             for platform in _string_tuple(data.get("platforms", ["xiaohongshu", "douyin"]))
         )
+        download_previews = _bool(data.get("download_previews"), True)
         return cls(
             targets=targets,
             name=str(data.get("name") or "social-reference").strip()[:80],
@@ -240,8 +251,11 @@ class CrawlConfig:
             noise_filter=_bool(data.get("noise_filter"), True),
             enrich_notes=_bool(data.get("enrich_notes"), True),
             max_note_images=_int(data.get("max_note_images"), 9, minimum=1, maximum=30),
-            download_previews=_bool(data.get("download_previews"), True),
-            person_detection=str(data.get("person_detection") or "off").strip().lower(),
+            download_previews=download_previews,
+            person_detection=str(
+                data.get("person_detection")
+                or (DEFAULT_PERSON_DETECTION if download_previews else "off")
+            ).strip().lower(),
             preview_max_bytes=_int(data.get("preview_max_bytes"), 600_000, minimum=10_000, maximum=5_000_000),
             request_interval=_float(data.get("request_interval"), 1.2, minimum=0.0, maximum=120.0),
             request_timeout=_float(data.get("request_timeout"), 20.0, minimum=1.0, maximum=120.0),

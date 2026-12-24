@@ -266,6 +266,7 @@ def test_pipeline_produces_review_queue_and_rejects_ads_and_bad_sources(tmp_path
         exclude_commercial=True,
         enrich_notes=True,
         download_previews=True,
+        person_detection="off",
         max_seconds=60,
     )
     good_note = "bbbbbbbbbbbbbbbbbbbbbbbb"
@@ -404,7 +405,7 @@ def test_pipeline_visual_person_gate_rejects_scenery_preview(tmp_path):
         targets=[target], platforms=("xiaohongshu",), queries_per_platform=1,
         max_results_per_target=5, min_width=500, min_height=600,
         exclude_commercial=True, enrich_notes=False, download_previews=True,
-        person_detection="auto", max_seconds=30,
+        max_seconds=30,
     )
     index = {"xiaohongshu": [
         index_record("x", "乌镇西栅女生全身拍照姿势", "https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -449,3 +450,24 @@ def test_cli_dry_run_prints_queries(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["platforms"] == ["xiaohongshu", "douyin"]
     assert payload["queries"]["quick-target"]["xiaohongshu"][0].startswith("site:xiaohongshu.com ")
+
+
+def test_visual_person_detection_defaults_on_and_degrades_without_previews():
+    target = TargetSpec(id="wuzhen", place="乌镇", spot="西栅")
+    assert CrawlConfig(targets=[target]).person_detection == "auto"
+    assert CrawlConfig.from_dict({
+        "targets": [{"place": "乌镇"}],
+        "download_previews": True,
+    }).person_detection == "auto"
+    assert CrawlConfig.from_dict({
+        "targets": [{"place": "乌镇"}],
+    }).person_detection == "auto"
+    assert CrawlConfig(targets=[target], download_previews=False).person_detection == "off"
+    assert CrawlConfig.from_dict({
+        "targets": [{"place": "乌镇"}],
+        "download_previews": False,
+    }).person_detection == "off"
+    assert CrawlConfig.from_dict({
+        "targets": [{"place": "乌镇"}],
+        "person_detection": "off",
+    }).person_detection == "off"
