@@ -55,7 +55,7 @@ class SocialInspirationTest {
         val attribution = item.referenceAttribution()
         assertEquals(ReferenceOrigin.SOCIAL_PRIVATE, attribution.origin)
         assertEquals(item.sourceUrl, attribution.sourceUrl)
-        assertFalse(attribution.cloudUploadAllowed)
+        assertTrue(attribution.isPrivate)
         assertFalse(attribution.offlinePackAllowed)
     }
 

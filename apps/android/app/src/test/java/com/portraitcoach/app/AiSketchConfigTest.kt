@@ -4,6 +4,21 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class AiSketchConfigTest {
+    @Test fun usesShortLivedSessionForSketchOnly() = kotlinx.coroutines.runBlocking {
+        val transport = object : BusinessTransport {
+            override suspend fun request(method: String, url: String, token: String, key: String?, body: String?): ApiResponse {
+                assertEquals("POST", method)
+                assertEquals("https://example.com/v1/sessions", url)
+                assertEquals("installation", token)
+                assertNull(body)
+                return ApiResponse(201, """{"access_token":"short-session"}""")
+            }
+        }
+        val config = issueSketchSession("https://example.com", "installation", transport)
+        assertEquals("https://example.com/v1/sketch", config.endpoint)
+        assertEquals("short-session", config.token)
+    }
+
     @Test fun acceptsSecureGatewayAndUsbLoopback() {
         AiSketchConfig("https://example.com/v1/sketch","test-token").validate()
         AiSketchConfig("http://127.0.0.1:8787/v1/sketch","test-token").validate()

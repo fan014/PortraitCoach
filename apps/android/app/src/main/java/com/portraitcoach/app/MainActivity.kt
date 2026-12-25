@@ -72,8 +72,8 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF101413),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    CoachFlow(onExit = ::finish) { remoteUri, remoteAttribution, onGallery, onInspiration, onBack ->
-                        CameraScreen(remoteUri, remoteAttribution, onGallery, onInspiration, onBack)
+                    CoachFlow(onExit = ::finish) { initialTemplate, remoteUri, remoteAttribution, onGallery, onInspiration, onBack ->
+                        CameraScreen(initialTemplate, remoteUri, remoteAttribution, onGallery, onInspiration, onBack)
                     }
                 }
             }
@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CameraScreen(remoteUri: String?, remoteAttribution: ReferenceAttribution?,
+    private fun CameraScreen(initialTemplate: Int, remoteUri: String?, remoteAttribution: ReferenceAttribution?,
                              onOpenGallery: () -> Unit, onOpenInspiration: () -> Unit, onBack: () -> Unit) {
         var permitted by remember { mutableStateOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
         var message by remember { mutableStateOf("点按画面对焦 · 原图不含辅助框") }
@@ -104,8 +104,6 @@ class MainActivity : ComponentActivity() {
         val displayFilter = remember { DisplayPoseFilter() }
         var displayPose by remember { mutableStateOf<DisplayPose?>(null) }
         var settingsOpen by remember { mutableStateOf(false) }
-        val aiPrefs=remember { getSharedPreferences("ai-sketch",MODE_PRIVATE) }
-        var aiConfig by remember { mutableStateOf(AiSketchConfig(aiPrefs.getString("endpoint","").orEmpty())) }
         var aiSettingsOpen by remember { mutableStateOf(false) }
         var frameClock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
         LaunchedEffect(Unit) {
@@ -129,13 +127,14 @@ class MainActivity : ComponentActivity() {
         val clipboard = LocalClipboardManager.current
         var zoomGeneration by remember { mutableIntStateOf(0) }
         var autoCue by remember { mutableStateOf(AutoCue("正在启动人体检测…")) }
-        var templateIndex by rememberSaveable { mutableIntStateOf(0) }
+        var templateIndex by rememberSaveable { mutableIntStateOf(initialTemplate) }
         var mirrored by rememberSaveable { mutableStateOf(false) }
         var stageName by rememberSaveable { mutableStateOf(GuideStage.COMPOSITION.name) }
         var viewportSize by remember { mutableStateOf(IntSize.Zero) }
         var imported by remember { mutableStateOf<ImportedReference?>(null) }
         var useImported by rememberSaveable { mutableStateOf(false) }
         var importing by remember { mutableStateOf(false) }
+        val manualPosePicker = rememberManualPosePicker()
         val retainedPending = remember { PendingReviewSession.current }
         var candidate by remember { mutableStateOf(retainedPending?.reference) }
         var candidateUri by remember { mutableStateOf(retainedPending?.let { android.net.Uri.parse(it.uri) }) }
@@ -144,16 +143,16 @@ class MainActivity : ComponentActivity() {
         val importScope = rememberCoroutineScope()
         var remoteFinished by rememberSaveable(remoteUri) { mutableStateOf(false) }
         LaunchedEffect(remoteUri, remoteAttribution) {
-            if (remoteUri != null && !remoteFinished) {
+            if (remoteUri != null && !remoteFinished && candidate == null) {
                 importing = true
                 try {
                     val uri = android.net.Uri.parse(remoteUri)
-                    val analyzed = importer.analyze(uri, remoteAttribution ?: ReferenceAttribution.localImport())
+                    val analyzed = importer.analyze(uri, remoteAttribution ?: ReferenceAttribution.localImport(), manualPosePicker::ask)
                     val previewUri = importer.savePending(uri, analyzed)
                     PendingReviewSession.put(previewUri, analyzed)
                     candidate = analyzed; candidateUri = android.net.Uri.parse(previewUri)
                     message = when (candidate?.attribution?.origin) {
-                        ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机提取，请确认轮廓（不上传、不入公共库）"
+                        ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机提取，请确认轮廓"
                         ReferenceOrigin.VERIFIED_REMOTE -> "已核验参考图已就绪，请裁剪并确认轮廓"
                         else -> "参考图片已在本机就绪，请确认轮廓"
                     }
@@ -164,7 +163,7 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) {
             imported = importer.load()
-            if (candidate == null) {
+            if (candidate == null && (remoteUri == null || remoteFinished)) {
                 importer.loadPending()?.let { pending ->
                     PendingReviewSession.put(pending.uri, pending.reference, pending.draft)
                     candidateUri = android.net.Uri.parse(pending.uri)
@@ -179,12 +178,12 @@ class MainActivity : ComponentActivity() {
                 message = "正在本地提取参考动作…"
                 importScope.launch {
                     try {
-                        val analyzed = importer.analyze(uri)
+                        val analyzed = importer.analyze(uri, manual = manualPosePicker::ask)
                         val previewUri = importer.savePending(uri, analyzed)
                         PendingReviewSession.put(previewUri, analyzed)
                         candidate = analyzed; candidateUri = android.net.Uri.parse(previewUri); message = "请确认参考轮廓"
                     }
-                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (cancelled: CancellationException) { message = "已取消导入"; throw cancelled }
                     catch (error: IllegalArgumentException) { message = error.message ?: "样图不适合，请换一张" }
                     catch (_: Exception) { message = "样图识别失败，请选择头、肩和腰部清晰的单人照片" }
                     finally { importing = false }
@@ -411,7 +410,7 @@ class MainActivity : ComponentActivity() {
         androidx.activity.compose.BackHandler(enabled = countdown == 0) {
             if (!saving && !importing && candidate == null) onBack()
         }
-        val cameraActionsEnabled = !saving && countdown == 0 && !importing
+        val cameraActionsEnabled = candidate == null && !saving && countdown == 0 && !importing
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -535,7 +534,30 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 16.dp, vertical = 2.dp), maxLines = 2,
                 style = MaterialTheme.typography.labelSmall, color = Color(0xFF9AA9A1))
         }
-        if (candidate != null && candidateUri != null) ReferenceReview(candidateUri!!, candidate!!, importing,
+        if (candidate != null && candidateUri != null) {
+            val attribution = candidate!!.attribution
+            val album = rememberAlbum(attribution.sourceUrl?.takeIf {
+                attribution.origin == ReferenceOrigin.SOCIAL_PRIVATE && PostAlbum.page(it) != null
+            })
+            ReferenceReview(candidateUri!!, candidate!!, importing,
+            album = album,
+            onSelectPhoto = { image, position ->
+                if (!importing) {
+                    importing = true
+                    referenceSaveError = null
+                    importScope.launch {
+                        try {
+                            val next = importer.analyze(image, attribution.copy(albumPosition = position), manualPosePicker::ask)
+                            val preview = importer.savePending(image, next)
+                            PendingReviewSession.put(preview, next)
+                            candidateUri = android.net.Uri.parse(preview)
+                            candidate = next
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                          catch (_: Exception) { referenceSaveError = "这张图片暂时无法导入，请换一张或重试" }
+                        finally { importing = false }
+                    }
+                }
+            },
             onConfirm = { chosen ->
                 importing = true
                 referenceSaveError = null
@@ -549,9 +571,8 @@ class MainActivity : ComponentActivity() {
                         candidate = null; candidateUri = null
                         remoteFinished = true
                         message = when {
-                            chosen.attribution.origin == ReferenceOrigin.SOCIAL_PRIVATE -> "私人参考已在本机应用；不上传，不进入公共库或离线包"
                             chosen.aiGenerated -> "AI 手绘结构已应用"
-                            chosen.attribution.isPrivate -> "本地轮廓已应用；图片未上传云端"
+                            chosen.attribution.isPrivate -> "私人参考已应用，不进入公共库或离线包"
                             else -> "本地轮廓已应用"
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
@@ -564,11 +585,9 @@ class MainActivity : ComponentActivity() {
                 importScope.launch { importer.clearPending() }
                 remoteFinished = true; message = "已取消导入，保留原模板"
             },
-            error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it },
-            aiConfig=aiConfig,onConfigureAi={ aiSettingsOpen=true }, allowCloud=candidate!!.attribution.cloudUploadAllowed)
-        if(aiSettingsOpen) AiSketchSettings(aiConfig,onSave={ next ->
-            aiConfig=next; aiPrefs.edit().putString("endpoint",next.endpoint).apply(); aiSettingsOpen=false
-        },onClose={ aiSettingsOpen=false })
+            error = referenceSaveError, appearance = appearance, onAppearanceChange = { appearance=it })
+        }
+        if (aiSettingsOpen) AiSketchSettings { aiSettingsOpen = false }
         if (settingsOpen) AlertDialog(onDismissRequest = { settingsOpen = false },
             title = { Text("拍摄辅助") }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -613,10 +632,11 @@ class MainActivity : ComponentActivity() {
                         Text(attribution.displayLine(), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary)
                         if (attribution.origin == ReferenceOrigin.SOCIAL_PRIVATE)
-                            Text("这张私人参考只在本机处理：不上传云端，不进入公共模板库，不打包离线。", style = MaterialTheme.typography.bodySmall)
+                            Text("私人参考默认在本机处理。仅点击生成时上传当前裁剪图，不进入公共模板库或离线包。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (!automatic) TextButton(onClick = { updateGuide(guide.advance()) }) { Text("下一步动作提示") }
-                    TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("配置 Seedream 手绘接口") }
+                    TextButton(onClick = { chooseReference() }, enabled = !importing) { Text("导入拍照样图") }
+                    TextButton(onClick = { settingsOpen=false; aiSettingsOpen=true }) { Text("AI 手绘说明") }
                     TextButton(onClick = { retry++; settingsOpen = false }) { Text("重新启动相机") }
                     HorizontalDivider()
                     Text("运行诊断（仅本机，不保存照片或关键点）", style = MaterialTheme.typography.labelLarge,

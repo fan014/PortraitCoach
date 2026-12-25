@@ -35,7 +35,7 @@ data class SocialInspirationItem(
     val height: Int? = null,
 ) {
     val attributionLine: String
-        get() = "来源：${platform.label} · 作者：${author?.takeIf { it.isNotBlank() } ?: "见原帖"}"
+        get() = "来源：${platform.label} · 作者：${author.cleanAuthor() ?: "见原帖"}"
 
     fun referenceAttribution(): ReferenceAttribution =
         ReferenceAttribution.socialPrivate(platform.label, author, title, sourceUrl)
@@ -129,7 +129,7 @@ fun parseSocialInspiration(payload: JSONObject, platform: SocialPlatform, limit:
             ?: MessageDigest.getInstance("SHA-256").digest("$sourceUrl|$preview".toByteArray())
                 .joinToString("") { "%02x".format(it) }.take(24)
         if (!seenIds.add(rawId)) continue
-        val author = cleanInspirationText(item.optString("author")).ifBlank { null }
+        val author = cleanInspirationText(item.optString("author")).cleanAuthor()
         result += SocialInspirationItem(
             id = rawId,
             platform = platform,
@@ -146,7 +146,7 @@ fun parseSocialInspiration(payload: JSONObject, platform: SocialPlatform, limit:
 }
 
 /** Parse the backend relay response; the app only uses its own API in the normal path. */
-fun parseInspirationResponse(payload: JSONObject, limit: Int = 16): SocialInspirationResult {
+fun parseInspirationResponse(payload: JSONObject, limit: Int = 60): SocialInspirationResult {
     val items = mutableListOf<SocialInspirationItem>()
     val array = payload.optJSONArray("items") ?: return SocialInspirationResult(
         emptyList(), listOf("后端灵感服务返回格式不完整，请稍后重试"),
@@ -172,7 +172,7 @@ fun parseInspirationResponse(payload: JSONObject, limit: Int = 16): SocialInspir
             title = cleanInspirationText(item.optString("title")).ifBlank { "未命名外部灵感" },
             sourceUrl = source.second,
             previewUrl = preview,
-            author = cleanInspirationText(item.optString("author")).ifBlank { null },
+            author = cleanInspirationText(item.optString("author")).cleanAuthor(),
             width = positiveInt(item.opt("width")),
             height = positiveInt(item.opt("height")),
         )
@@ -223,7 +223,7 @@ class SocialInspirationClient {
                 },
             )
         }
-        SocialInspirationResult(items.take(16), notices)
+        SocialInspirationResult(items, notices)
     }
 
     private class InspirationHttpException(val retryable: Boolean, message: String) : Exception(message)

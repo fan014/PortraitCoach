@@ -87,7 +87,7 @@ docker compose ps
 1. 选择后直接进入相机页参考确认界面，来源 `ReferenceAttribution.localImport()`；
 2. `ReferenceImporter.analyze(contentUri, LOCAL_IMPORT)` 在本机解码、运行 ML Kit 姿态/人物分割；
 3. 用户确认裁剪和轮廓后保存到本机私人参考（`reference-pose.json` v5）；
-4. 不上传云端，不进入公共模板库/离线包；离开相机页不删除用户的原始文件（只读）。
+4. 默认仅在本机处理，不进入公共模板库或离线包。0.27.0 中点击上传生成按钮直接发送当前裁剪图至云端，仅应使用有权上传的照片。离开相机页不删除用户的原始文件（只读）。
 
 相机页原有的“导入样图”（Photo Picker）继续可用；两条路径最终都走同一个端侧 `ReferenceImporter`。
 

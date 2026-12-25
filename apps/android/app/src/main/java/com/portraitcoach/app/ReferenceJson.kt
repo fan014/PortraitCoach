@@ -28,6 +28,7 @@ internal object ReferenceJson {
             .put("author", reference.attribution.author)
             .put("title", reference.attribution.title)
             .put("source_url", reference.attribution.sourceUrl)
+            .put("album_position", reference.attribution.albumPosition)
         return JSONObject().put("version", 5).put("ai_generated", reference.aiGenerated).put("aspect", reference.aspectRatio)
             .put("joints", joints).put("scenery", scenery).put("person", person).put("attribution", attribution)
     }
@@ -63,8 +64,9 @@ internal object ReferenceJson {
             ReferenceAttribution(
                 origin = runCatching { ReferenceOrigin.valueOf(attr.optString("origin")) }.getOrDefault(ReferenceOrigin.LOCAL_IMPORT),
                 platform = attr.optString("platform").takeUnless { it.isBlank() || it == "null" },
-                author = attr.optString("author").takeUnless { it.isBlank() || it == "null" },
+                author = attr.optString("author").cleanAuthor(),
                 title = attr.optString("title").takeUnless { it.isBlank() || it == "null" },
+                albumPosition = attr.optInt("album_position", -1).takeIf { it >= 0 },
                 sourceUrl = attr.optString("source_url").takeUnless { it.isBlank() || it == "null" },
             )
         } else ReferenceAttribution.localImport()
@@ -99,13 +101,26 @@ internal object PendingReferenceJson {
 
 /** In-process handoff makes configuration recreation synchronous; the disk copy covers process death. */
 internal object PendingReviewSession {
+    private val reviewScope by lazy { kotlinx.coroutines.MainScope() }
+    private var activeSketch: SketchJob<ReviewSketch>? = null
+    fun sketch(): SketchJob<ReviewSketch> = activeSketch
+        ?: SketchJob<ReviewSketch>(reviewScope).also { activeSketch = it }
+
     @Volatile var current: PendingReferenceReview? = null
 
     fun put(uri: String, reference: ImportedReference, draft: ReferenceDraft = ReferenceDraft()) {
+        // New imports reuse the same preview file path. Compare the original reference
+        // by identity so a different photo never inherits a previous generation.
+        if (current?.reference !== reference || current?.uri != uri) {
+            activeSketch?.reset()
+            activeSketch = null
+        }
         current = PendingReferenceReview(uri, reference, draft)
     }
 
     fun clear() {
+        activeSketch?.reset()
+        activeSketch = null
         current = null
     }
 }

@@ -52,7 +52,7 @@ data class ImportedReference(val shape: PoseShape, val aspectRatio: Float,
         val preferred = if (environment.isNotEmpty()) 1f else 2f
         val zoom = preferred.coerceIn(minZoom, maxZoom)
         val reason = if (layered) "保留近处桥栏与远处建筑层次" else if (environment.isNotEmpty()) "保留人物周围环境" else "突出人物，可后退调整构图"
-        return "建议 ${"%.1f".format(java.util.Locale.ROOT, zoom)}× · $reason。层次由手动标记提供，非实测景深；虚化请结合人像模式。"
+        return "建议 ${"%.1f".format(java.util.Locale.ROOT, zoom)}× · $reason。景物线仅供对齐参考，非实测景深。"
     }
     /** Fit the reference image without stretching its pose when viewport ratios differ. */
     fun fit(viewAspect: Float): ImportedReference {

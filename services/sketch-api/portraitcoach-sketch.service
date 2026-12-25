@@ -1,0 +1,24 @@
+[Unit]
+Description=PortraitCoach Seedream sketch
+After=network-online.target portraitcoach.service
+Wants=portraitcoach.service
+
+[Service]
+User=portraitsketch
+Group=portraitsketch
+WorkingDirectory=/var/lib/portraitcoach-sketch
+EnvironmentFile=/etc/portraitcoach/sketch.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/portraitcoach/sketch-env/bin/python -m uvicorn gateway:app --app-dir /opt/portraitcoach/sketch --host 127.0.0.1 --port 8787 --no-access-log --limit-concurrency 8
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/portraitcoach-sketch
+MemoryMax=420M
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

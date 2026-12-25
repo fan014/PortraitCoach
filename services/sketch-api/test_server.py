@@ -37,6 +37,31 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual([(1024,1024)],received)
         self.assertTrue(result["person_lines"])
         self.assertTrue(all(0<=p["x"]<=1 and 0<=p["y"]<=1 for line in result["person_lines"] for p in line["points"]))
+    def test_scene_is_part_of_model_image_and_camera_paths(self):
+        drawing = clean_drawing()
+        pen = ImageDraw.Draw(drawing)
+        pen.line([(12, 537), (335, 600)], fill="black", width=4)
+        pen.line([(660, 600), (1010, 660)], fill="black", width=4)
+        pen.line([(800, 630), (800, 970)], fill="black", width=4)
+        reply = json.dumps({"data": [{"b64_json": base64.b64encode(png(drawing)).decode()}]}).encode()
+        with patch.dict(os.environ, {"ARK_API_KEY": "test-only-key"}, clear=True), patch.object(
+                server.urllib.request, "build_opener") as factory:
+            factory.return_value.open.return_value.__enter__.return_value.read.return_value = reply
+            result = server.process({"version": 1, "image_base64": base64.b64encode(
+                png(Image.new("RGB", (512, 512), "gray"))).decode()})
+            factory.return_value.open.assert_called_once()
+            prompt = json.loads(factory.return_value.open.call_args.args[0].data)["prompt"]
+            self.assertIn("direct physical contact", prompt)
+            self.assertIn("one to three short strokes TOTAL", prompt)
+            self.assertIn("Omit all distant scenery", prompt)
+            self.assertIn("points of contact", prompt)
+            self.assertNotIn("draw the main scenery", prompt)
+        with Image.open(io.BytesIO(base64.b64decode(result["sketch_base64"]))) as saved:
+            self.assertEqual(saved.tobytes(), drawing.tobytes())
+        paths = [line["points"] for line in result["person_lines"]]
+        self.assertTrue(any(min(p["x"] for p in path) < .04 and max(p["x"] for p in path) > .30 for path in paths))
+        self.assertTrue(any(min(p["y"] for p in path) < .66 and max(p["y"] for p in path) > .92 for path in paths))
+
     def test_blank_is_not_success(self):
         with self.assertRaises(ValueError): server.vectorize(Image.new("RGB",(512,512),"white"))
     def test_seedream_portrait_pipeline_restores_aspect_ratio_and_lines(self):

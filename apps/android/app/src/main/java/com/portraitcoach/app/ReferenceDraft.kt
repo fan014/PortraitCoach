@@ -8,7 +8,7 @@ import org.json.JSONObject
  *
  * This is deliberately separate from the global appearance preference and from
  * cloud AI results. A configuration change may retain this draft, but must
- * never bring back an AI preview or a pending network operation.
+ * never grant upload permission or trigger another network request.
  */
 data class ReferenceDraft(
     val horizontal: ClosedFloatingPointRange<Float> = 0f..1f,

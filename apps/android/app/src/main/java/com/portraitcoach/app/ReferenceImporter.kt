@@ -24,7 +24,23 @@ class ReferenceImporter(private val context: Context) {
     }
     private val file get() = AtomicFile(File(context.filesDir, "reference-pose.json"))
     private val pendingFile get() = AtomicFile(File(context.filesDir, "reference-pending.json"))
-    suspend fun analyze(uri: Uri, attribution: ReferenceAttribution = ReferenceAttribution.localImport()): ImportedReference = withContext(Dispatchers.IO) {
+    suspend fun analyze(
+        uri: Uri,
+        attribution: ReferenceAttribution = ReferenceAttribution.localImport(),
+        manual: suspend (android.graphics.Bitmap) -> PoseShape,
+    ): ImportedReference = checkNotNull(analyzeImage(uri, attribution, manual))
+
+    internal suspend fun screen(uri: Uri, attribution: ReferenceAttribution): ImportedReference? =
+        analyzeImage(uri, attribution, null)
+
+    private suspend fun analyzeImage(
+        uri: Uri,
+        attribution: ReferenceAttribution,
+        manual: (suspend (android.graphics.Bitmap) -> PoseShape)?,
+    ): ImportedReference? = withContext(Dispatchers.IO) {
+        if (attribution.origin == ReferenceOrigin.LOCAL_IMPORT) {
+            loadSketchReference(context, uri)?.let { return@withContext it }
+        }
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
             require(info.size.width.toLong() * info.size.height <= 80_000_000) { "图片过大，请先缩小后再导入" }
             val scale = minOf(1f, 1280f / maxOf(info.size.width, info.size.height))
@@ -34,7 +50,9 @@ class ReferenceImporter(private val context: Context) {
         val detector = PoseDetection.getClient(PoseDetectorOptions.Builder()
             .setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build())
         try {
-            val pose = Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)))
+            val pose = try {
+                Tasks.await(detector.process(InputImage.fromBitmap(bitmap, 0)))
+            } catch (_: java.util.concurrent.ExecutionException) { null }
             val ids = mapOf(Joint.NOSE to PoseLandmark.NOSE,
                 Joint.LEFT_SHOULDER to PoseLandmark.LEFT_SHOULDER, Joint.RIGHT_SHOULDER to PoseLandmark.RIGHT_SHOULDER,
                 Joint.LEFT_ELBOW to PoseLandmark.LEFT_ELBOW, Joint.RIGHT_ELBOW to PoseLandmark.RIGHT_ELBOW,
@@ -43,16 +61,24 @@ class ReferenceImporter(private val context: Context) {
                 Joint.LEFT_KNEE to PoseLandmark.LEFT_KNEE, Joint.RIGHT_KNEE to PoseLandmark.RIGHT_KNEE,
                 Joint.LEFT_ANKLE to PoseLandmark.LEFT_ANKLE, Joint.RIGHT_ANKLE to PoseLandmark.RIGHT_ANKLE)
             val points = ids.mapNotNull { (joint, id) ->
-                val landmark = pose.getPoseLandmark(id) ?: return@mapNotNull null
+                val landmark = pose?.getPoseLandmark(id) ?: return@mapNotNull null
                 if (landmark.inFrameLikelihood < .6f || !landmark.inFrameLikelihood.isFinite()) return@mapNotNull null
                 val p = GuidePoint(landmark.position.x / bitmap.width, landmark.position.y / bitmap.height)
                 if (p.x !in 0f..1f || p.y !in 0f..1f) return@mapNotNull null
                 joint to p
             }.toMap()
-            val reference = ImportedReference(PoseShape(points), bitmap.width.toFloat() / bitmap.height,
-                attribution = attribution).also {
-                require(it.template.height >= .2f) { "人物太小，请选择人物更清楚的样图" }
+            val aspect = bitmap.width.toFloat() / bitmap.height
+            val automatic = try {
+                ImportedReference(PoseShape(points), aspect, attribution = attribution)
+                    .takeIf { it.template.height >= .2f }
+            } catch (_: IllegalArgumentException) { null }
+            val reference = automatic ?: run {
+                if (manual == null) return@withContext null
+                val shape = withContext(Dispatchers.Main) { manual(bitmap) }
+                ImportedReference(shape, aspect, attribution = attribution)
             }
+            val strokes = sketchStrokes(bitmap)
+            if (strokes.isNotEmpty()) return@withContext reference.copy(personLines = strokes)
             val segmenter = Segmentation.getClient(SelfieSegmenterOptions.Builder()
                 .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).enableRawSizeMask().build())
             try {
@@ -66,14 +92,18 @@ class ReferenceImporter(private val context: Context) {
                     val pixel = bitmap.getPixel(x,y)
                     (((pixel shr 16) and 255)*.299f + ((pixel shr 8) and 255)*.587f + (pixel and 255)*.114f)/255f
                 }
-                val anchors = listOf(Joint.LEFT_SHOULDER, Joint.RIGHT_SHOULDER, Joint.LEFT_HIP, Joint.RIGHT_HIP).mapNotNull { points[it] }
+                val anchors = listOf(Joint.LEFT_SHOULDER, Joint.RIGHT_SHOULDER, Joint.LEFT_HIP, Joint.RIGHT_HIP).mapNotNull { reference.shape.joints[it] }
                 reference.copy(personLines = PersonTracing.extractPeople(
                     mask.width, mask.height, confidence, gray, anchors, maxPeople = 6,
                 ).filter { !it.detail })
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
               catch (_: Exception) { reference } // Review explicitly labels approximate fallback.
             finally { segmenter.close() }
-        } finally { detector.close(); bitmap.recycle() }
+        } finally {
+            detector.close()
+            // The manual editor may still be drawing its bitmap when dismissed.
+            if (manual == null) bitmap.recycle()
+        }
     }
     suspend fun save(reference: ImportedReference) = withContext(Dispatchers.IO) {
         writeJson(file, ReferenceJson.encode(reference).toString())
@@ -131,7 +161,7 @@ class ReferenceImporter(private val context: Context) {
     suspend fun saveDraft(draft: ReferenceDraft, uri: String, reference: ImportedReference) = withContext(Dispatchers.IO) {
         synchronized(pendingLock) {
             val current = PendingReviewSession.current
-            if (current == null || current.uri != uri || current.draft != draft) return@withContext
+            if (current == null || current.uri != uri || current.reference !== reference || current.draft != draft) return@withContext
             writeJson(pendingFile, PendingReferenceJson.encode(uri, reference, draft))
         }
     }

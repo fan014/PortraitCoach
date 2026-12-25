@@ -208,12 +208,13 @@ paths:
   /v1/sketch:
     post:
       operationId: generateSketchDevelopment
-      summary: 现有同步手绘开发网关
-      description: 独立服务。请求 JSON 最多 9000000 字节，Base64 最多 8000000 字符。客户端超时后由用户决定是否再试。
+      summary: 同步生成 Seedream 手绘与结构线
+      description: 公网使用短期业务会话，仅旧版独立开发网关使用固定令牌。请求 JSON 最多 9000000 字节，Base64 最多 8000000 字符。模型调用可能收费，不自动重试。
       x-status: implemented
       servers:
+        - { url: 'https://60.205.244.91', description: 公网内测 }
         - { url: 'http://127.0.0.1:8787', description: 本机或 Android USB 调试 }
-      security: [{ SketchBearer: [] }]
+      security: [{ SessionBearer: [] }, { SketchBearer: [] }]
       requestBody:
         required: true
         content:
@@ -232,6 +233,7 @@ paths:
         '401': { $ref: '#/components/responses/SketchError' }
         '404': { $ref: '#/components/responses/SketchError' }
         '413': { $ref: '#/components/responses/SketchError' }
+        '415': { $ref: '#/components/responses/SketchError' }
         '422': { $ref: '#/components/responses/SketchError' }
         '429': { $ref: '#/components/responses/SketchError' }
         '502': { $ref: '#/components/responses/SketchError' }
@@ -445,13 +447,16 @@ components:
         Retry-After: { schema: { type: integer, minimum: 1 } }
       content: { application/json: { schema: { $ref: '#/components/schemas/JobAccepted' } } }
     SketchError:
-      description: 旧网关错误格式
+      description: 公网错误使用 detail，旧网关使用 error
       content:
         application/json:
           schema:
             type: object
-            required: [error]
+            anyOf:
+              - required: [detail]
+              - required: [error]
             properties:
+              detail: { type: string }
               error: { type: string }
   schemas:
     Id: { type: string, minLength: 1, maxLength: 128, description: 服务端生成的不透明标识 }

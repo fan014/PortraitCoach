@@ -77,25 +77,25 @@ class ImportedReferenceTest {
         assertTrue(advice.contains("1.0×"))
         assertTrue(advice.contains("非实测景深"))
     }
-    @Test fun socialPrivateAttributionSurvivesGeometryAndDeniesCloudUploadAndOfflinePack() {
+    @Test fun socialPrivateAttributionSurvivesGeometryAndStaysPrivate() {
         val attribution = ReferenceAttribution.socialPrivate("小红书", null, "乌镇西栅拍照", "https://www.xiaohongshu.com/explore/63b12814000000001f0010ca")
         val reference = ImportedReference(original, .75f, attribution = attribution)
         val used = reference.fit(1.5f).cropped(0f, 0f, 1f, 1f)
         assertEquals(ReferenceOrigin.SOCIAL_PRIVATE, used.attribution.origin)
         assertEquals("小红书", used.attribution.platform)
         assertEquals("https://www.xiaohongshu.com/explore/63b12814000000001f0010ca", used.attribution.sourceUrl)
-        assertFalse(used.attribution.cloudUploadAllowed)
+        assertTrue(used.attribution.isPrivate)
         assertFalse(used.attribution.offlinePackAllowed)
         assertFalse(used.attribution.publicLibraryAllowed)
         assertTrue(used.attribution.displayLine().contains("作者：见原帖"))
-        assertTrue(used.attribution.displayLine().contains("不上传"))
+        assertTrue(used.attribution.displayLine().contains("默认本机处理"))
     }
-    @Test fun localImportNeverUploadsOrPublishesAndVerifiedRemoteMayUseConfiguredCloudAction() {
+    @Test fun localImportStaysPrivateAndVerifiedRemoteRetainsPublishingRules() {
         val local = ReferenceAttribution.localImport()
-        assertFalse(local.cloudUploadAllowed)
+        assertFalse(local.publicLibraryAllowed)
         assertTrue(local.isPrivate)
         val remote = ReferenceAttribution.verifiedRemote("授权样图", "作者甲", "https://example.com/ref")
-        assertTrue(remote.cloudUploadAllowed)
+        assertFalse(remote.isPrivate)
         assertTrue(remote.publicLibraryAllowed)
         assertTrue(remote.offlinePackAllowed)
     }

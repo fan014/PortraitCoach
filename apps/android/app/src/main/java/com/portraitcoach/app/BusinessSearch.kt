@@ -29,6 +29,9 @@ interface BusinessTransport {
 class BusinessHttpTransport : BusinessTransport {
     override suspend fun request(method: String, url: String, token: String, key: String?, body: String?) = withContext(Dispatchers.IO) {
         safeServiceUrl(url)
+        val label = "$method ${loggablePath(url)}"
+        val started = System.nanoTime()
+        DebugLog.record("http", "→ $label")
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -55,7 +58,17 @@ class BusinessHttpTransport : BusinessTransport {
                 output.toByteArray()
             } ?: byteArrayOf()
             require(bytes.size <= 4_000_000) { "服务返回数据过大" }
+            val elapsed = (System.nanoTime() - started) / 1_000_000
+            if (status in 200..299) {
+                DebugLog.record("http", "← $status $label (${elapsed}ms)")
+            } else {
+                DebugLog.record("http", "← $status $label (${elapsed}ms) ${String(bytes, Charsets.UTF_8).take(800)}")
+            }
             ApiResponse(status, String(bytes, Charsets.UTF_8), connection.getHeaderField("Retry-After")?.toLongOrNull())
+        } catch (failure: Exception) {
+            val elapsed = (System.nanoTime() - started) / 1_000_000
+            DebugLog.record("http", "✗ $label (${elapsed}ms) ${failure.javaClass.simpleName}: ${failure.message ?: ""}")
+            throw failure
         } finally { connection.disconnect() }
     }
 }
@@ -65,7 +78,8 @@ interface SearchCheckpoint {
     fun get(name: String): String?
     fun put(name: String, value: String?)
 }
-class BusinessApiError(val status: Int, val code: String, message: String) : Exception(message)
+class BusinessApiError(val status: Int, val code: String, message: String,
+    val requestId: String? = null, val fromJob: Boolean = false) : Exception(message)
 
 internal fun installationSecret(saved: String?, persist: (String) -> Unit): String {
     if (saved != null && Regex("guest_[0-9a-f]{64}").matches(saved)) return saved
@@ -94,6 +108,7 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
         if (response.status !in 200..299) {
             val data = runCatching { JSONObject(response.body) }.getOrNull()
             val code = data?.optString("code").orEmpty()
+            val requestId = data?.optString("request_id")?.takeUnless { it.isBlank() || it == "null" }
             val message = when(response.status) {
                 401 -> "会话已过期，请重试"
                 403 -> "图片或来源不允许此操作，请重选或本地导入"
@@ -101,7 +116,7 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
                 429 -> "服务限流，请在 ${response.retrySeconds ?: 4} 秒后重试"
                 else -> "服务请求失败（${response.status}，$code），可重试或本地拍摄"
             }
-            throw BusinessApiError(response.status, code, message)
+            throw BusinessApiError(response.status, code, message, requestId)
         }
     }
     private suspend fun call(method: String, route: String, key: String? = null, body: JSONObject? = null): ApiResponse {
@@ -128,6 +143,7 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
             val accepted = JSONObject(call("POST", "/v1/search-jobs", op.getString("key"), body).body)
             op.put("job", accepted.getString("job_id"))
             checkpoint.put("operation", op.toString())
+            DebugLog.record("job", "已受理 job=${op.getString("job")}")
         }
         val jobRoute = "/v1/jobs/" + encode(op.getString("job"))
         var backoff = 1L
@@ -137,7 +153,12 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
             val job = JSONObject(response.body)
             when(job.getString("status")) {
                 "succeeded" -> break
-                "failed" -> throw BusinessApiError(422, job.optJSONObject("error")?.optString("code").orEmpty(), "搜索任务失败，请重新搜索或直接拍摄")
+                "failed" -> {
+                    val detail = job.optJSONObject("error")
+                    DebugLog.record("job", "任务失败 job=${job.optString("job_id")} code=${detail?.optString("code").orEmpty()} message=${detail?.optString("message").orEmpty()} retryable=${detail?.optBoolean("retryable")} request_id=${detail?.optString("request_id").orEmpty()}")
+                    throw BusinessApiError(422, detail?.optString("code").orEmpty(), "搜索任务失败，请重新搜索或直接拍摄",
+                        detail?.optString("request_id")?.takeUnless { it.isBlank() || it == "null" }, fromJob = true)
+                }
                 "cancelled" -> error("服务端搜索已取消，请重新搜索")
                 "queued", "running" -> pause((response.retrySeconds ?: backoff).coerceIn(1, 60) * 1000)
                 else -> error("未知任务状态，请检查服务版本")
@@ -174,6 +195,7 @@ class BusinessSearchRepository(val endpoint: String, private val installationKey
             cursor = page.optString("next_cursor").takeUnless { it.isBlank() || it == "null" }
             require(cursor == null || (cursors.add(cursor) && cursors.size <= 100)) { "分页游标重复或结果过多，请缩小行程" }
         } while (cursor != null)
+        DebugLog.record("job", "结果 outcome=$outcome groups=${groups.size} sources=${sources.joinToString("；")}")
         return TravelSearchResult(groups.values.toList(), "${when(outcome) { "partial" -> "部分来源失败"; "empty" -> "没有匹配图片"; "fallback" -> "授权回退结果"; else -> "搜索完成" }}\n${sources.joinToString("；")}")
     }
     suspend fun cancel() {
